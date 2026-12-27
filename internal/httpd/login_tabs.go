@@ -4,8 +4,10 @@ package httpd
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -19,6 +21,8 @@ import (
 // browser binding across forms, but give independent simultaneous first loads
 // distinct cookie names so even out-of-order responses cannot clobber a tab.
 const loginBindingPrefix = "__Host-sftpgo-form-"
+
+var errClientFormUsed = errors.New("pre-login binding already retired")
 
 //go:embed login_tabs.js
 var loginTabsJS []byte
@@ -36,14 +40,18 @@ func (s *httpdServer) loginBinding(r *http.Request, cookie *http.Cookie) *jwt.Cl
 	return c
 }
 
+func (s *httpdServer) currentLoginBinding(r *http.Request) string {
+	for _, cookie := range r.Cookies() {
+		if current := s.loginBinding(r, cookie); current != nil {
+			return current.ID
+		}
+	}
+	return ""
+}
+
 func (s *httpdServer) issueClientForm(w http.ResponseWriter, r *http.Request, id string) string {
 	if id == "" {
-		for _, cookie := range r.Cookies() {
-			if current := s.loginBinding(r, cookie); current != nil {
-				id = current.ID
-				break
-			}
-		}
+		id = s.currentLoginBinding(r)
 		if id == "" {
 			id = rand.Text()
 		}
@@ -77,14 +85,17 @@ func (s *httpdServer) verifyClientForm(r *http.Request, token string) (string, e
 		return "", errInvalidToken
 	}
 	cookie, err := r.Cookie(loginBindingPrefix + form.Ref)
-	if err != nil {
-		return "", errInvalidToken
+	if err == nil {
+		if binding := s.loginBinding(r, cookie); binding != nil && binding.ID == form.Ref {
+			return binding.ID, nil
+		}
 	}
-	binding := s.loginBinding(r, cookie)
-	if binding == nil || binding.ID != form.Ref {
-		return "", errInvalidToken
+	// A signed form can reach us just after another tab consumed its
+	// binding. Distinguish that race without accepting the old proof.
+	if invalidatedJWTTokens.Get(form.Ref) {
+		return "", errClientFormUsed
 	}
-	return binding.ID, nil
+	return "", errInvalidToken
 }
 
 func (s *httpdServer) verifyClientLogin(r *http.Request) error {
@@ -95,19 +106,56 @@ func (s *httpdServer) verifyClientLogin(r *http.Request) error {
 	return err
 }
 
+// Password verification and filesystem checks can run concurrently. Only
+// one request may then consume the browser's pre-login bindings. Do not hold
+// the lock during password checks, filesystem I/O or a network write.
+func (s *httpdServer) claimClientForm(r *http.Request) bool {
+	if s.devices == nil || !isTLS(r) {
+		return true
+	}
+	s.devices.Lock()
+	defer s.devices.Unlock()
+	if err := s.verifyClientLogin(r); err != nil {
+		return false
+	}
+	return s.revokeClientBindings(r) == nil
+}
+
+// Caller holds the listener lock. End even an approved QR sign-in that
+// is still running its account checks in a different tab.
+func (s *httpdServer) revokeClientBindings(r *http.Request) error {
+	if cookie, err := r.Cookie(deviceCookie); err == nil {
+		proof := sha256.Sum256([]byte(cookie.Value))
+		for id, grant := range s.devices.pending {
+			if grant.proof == proof {
+				delete(s.devices.pending, id)
+			}
+		}
+	}
+	until := time.Now().Add(cookieTokenDuration + time.Minute)
+	for _, cookie := range r.Cookies() {
+		if binding := s.loginBinding(r, cookie); binding != nil {
+			// A renewal response already in flight must not restore an old form.
+			if err := invalidatedJWTTokens.Add(binding.ID, until); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *httpdServer) retireClientForms(w http.ResponseWriter, r *http.Request) {
 	if s.devices == nil || !isTLS(r) {
 		return
 	}
+	// A QR sign-in, MFA or logout may also end a pre-login session.
+	s.devices.Lock()
+	_ = s.revokeClientBindings(r)
+	s.devices.Unlock()
 	for _, cookie := range r.Cookies() {
-		if !strings.HasPrefix(cookie.Name, loginBindingPrefix) {
-			continue
+		if strings.HasPrefix(cookie.Name, loginBindingPrefix) {
+			http.SetCookie(w, &http.Cookie{Name: cookie.Name, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		}
-		if binding := s.loginBinding(r, cookie); binding != nil {
-			// A renewal response already in flight must not restore an old form.
-			_ = invalidatedJWTTokens.Add(binding.ID, time.Now().Add(cookieTokenDuration+time.Minute))
-		}
-		http.SetCookie(w, &http.Cookie{Name: cookie.Name, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	}
 }
 

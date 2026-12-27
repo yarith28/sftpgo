@@ -3,50 +3,125 @@
     'use strict';
     var form = document.getElementById('sign_in_form');
     var token = form && form.querySelector('input[name="_form_token"]');
-    if (!token || !document.currentScript || !window.fetch) return;
+    var button = document.getElementById('sign_in_submit');
+    if (!token || !button || !document.currentScript || !window.fetch) return;
     var endpoint = new URL('form-activity', document.currentScript.src);
-    var timer, busy = false, changed = false, leaving = false;
-    function refresh() {
+    var timer, pending, closed = false, sending = false, leaving = false;
+    var notice = document.createElement('div');
+    notice.setAttribute('role', 'alert');
+    notice.className = 'alert alert-warning mb-5';
+    notice.hidden = true;
+    form.insertBefore(notice, button.parentElement);
+
+    function cancel() {
+        clearTimeout(timer);
         timer = null;
-        if (!changed || busy || leaving) return;
-        changed = false;
-        busy = true;
-        // Never serialize the form. Only its signed anti-forgery token is sent.
-        fetch(endpoint.href, {
+        if (!pending) return;
+        clearTimeout(pending.timeout);
+        if (pending.controller) pending.controller.abort();
+        pending = null;
+        button.disabled = false;
+        form.removeAttribute('aria-busy');
+    }
+    function endForm(signedIn) {
+        closed = true;
+        cancel();
+        token.value = '';
+        form.querySelector('input[name="password"]').value = '';
+        form.querySelectorAll('input, button[type="submit"]').forEach(function (el) {
+            el.disabled = true;
+        });
+        var link = document.createElement('a');
+        link.className = 'btn btn-primary w-100';
+        link.textContent = signedIn ? 'Continue in this browser' : 'Get a fresh form';
+        link.href = form.action;
+        notice.textContent = signedIn ? 'Another tab started or completed sign-in. ' : 'This sign-in form expired. ';
+        notice.appendChild(link);
+        notice.hidden = false;
+        link.focus();
+    }
+    function failed(job) {
+        if (pending !== job) return;
+        cancel();
+        if (job.submit) {
+            notice.textContent = 'Could not check this form. Check your connection and tap Sign in again.';
+            notice.hidden = false;
+        }
+    }
+    function check(submit) {
+        if (closed || leaving || sending) return;
+        // Give a slow activity request time to finish while typing.
+        if (!submit && pending) {
+            timer = null;
+            return;
+        }
+        cancel();
+        var job = pending = {submit: submit};
+        var options = {
             method: 'POST', mode: 'same-origin', credentials: 'same-origin',
             redirect: 'error', cache: 'no-store',
             headers: {'Content-Type': 'application/json', 'X-Device-Action': '1'},
+            // Never send either credential to the renewal endpoint.
             body: JSON.stringify({token: token.value})
-        }).then(function (res) {
-            if (res.ok) return res.json();
-            if (res.status === 403 && !leaving) {
-                stop();
-                var link = document.createElement('a');
-                link.className = 'btn btn-light-primary w-100 mb-5';
-                link.textContent = 'Sign-in form expired. Get a fresh form';
-                link.href = form.action;
-                form.insertBefore(link, form.firstChild);
-                link.focus();
-            }
+        };
+        if (window.AbortController) {
+            job.controller = new AbortController();
+            options.signal = job.controller.signal;
+        }
+        if (submit) {
+            button.disabled = true;
+            form.setAttribute('aria-busy', 'true');
+            notice.hidden = true;
+        }
+        job.timeout = setTimeout(function () { failed(job); }, 8000);
+        fetch(endpoint.href, options).then(function (res) {
+            if (pending !== job) return;
+            if (res.status === 403 || res.status === 409) return endForm(res.status === 409);
+            if (!res.ok) throw Error();
+            return res.json();
         }).then(function (data) {
-            if (data && data.token && !leaving) token.value = data.token;
-        }).catch(function () {
-            // A later interaction can retry. Never submit credentials here.
-        }).then(function () {
-            busy = false;
-            if (changed && !timer) timer = setTimeout(refresh, 1000);
-        });
+            if (pending !== job) return;
+            if (!data || typeof data.token !== 'string' || !data.token) throw Error();
+            cancel();
+            token.value = data.token;
+            if (submit) {
+                sending = true;
+                if (form.requestSubmit) form.requestSubmit(button);
+                else form.submit();
+            }
+        }).catch(function () { failed(job); });
     }
     function activity(event) {
-        if (!event.isTrusted || document.hidden || leaving) return;
-        changed = true;
-        if (!timer && !busy) timer = setTimeout(refresh, 1000);
+        if (!event.isTrusted || document.hidden || closed || leaving || sending) return;
+        if (pending && pending.submit) {
+            if (event.type !== 'input') return;
+            // Editing either field cancels the previous intent to sign in.
+            cancel();
+        }
+        if (!timer) timer = setTimeout(function () { check(false); }, 1000);
     }
     ['input','keydown','pointerdown','touchstart','wheel'].forEach(function (type) {
         form.addEventListener(type, activity, {passive:true});
     });
-    function stop() { leaving = true; clearTimeout(timer); timer = null; }
-    form.addEventListener('submit', stop);
-    window.addEventListener('pagehide', stop);
-    window.addEventListener('pageshow', function () { leaving = false; });
+    // Check on an explicit submit too. Autofill and Enter can beat the timer.
+    form.addEventListener('submit', function (event) {
+        if (sending) {
+            // Allow only the synchronous requestSubmit from a successful check.
+            sending = false;
+            leaving = true;
+            return;
+        }
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!closed && !(pending && pending.submit)) check(true);
+    }, true);
+    window.addEventListener('pagehide', function () { leaving = true; cancel(); });
+    window.addEventListener('pageshow', function (event) {
+        leaving = false;
+        if (event.persisted) {
+            sending = false;
+            button.disabled = closed;
+            button.removeAttribute('data-kt-indicator');
+        }
+    });
 }());

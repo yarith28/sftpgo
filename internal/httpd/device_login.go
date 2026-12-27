@@ -54,7 +54,8 @@ type deviceGrant struct {
 	ip, label, code             string
 	expires                     time.Time
 	username, subject, approver string
-	rejected                    bool
+	loginRef                    string
+	rejected, claiming          bool
 }
 
 type deviceIssue struct {
@@ -248,7 +249,7 @@ func (s *httpdServer) startDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g := deviceGrant{proof: sha256.Sum256([]byte(proof)), ip: util.GetIPFromRemoteAddress(r.RemoteAddr),
-		label: deviceLabel(r.UserAgent()), code: fmt.Sprintf("%06d", number.Int64()), expires: time.Now().Add(deviceTTL)}
+		loginRef: s.currentLoginBinding(r), label: deviceLabel(r.UserAgent()), code: fmt.Sprintf("%06d", number.Int64()), expires: time.Now().Add(deviceTTL)}
 	var previous string
 	if cookie, err := r.Cookie(deviceCookie); err == nil {
 		previous = cookie.Value
@@ -327,7 +328,8 @@ func (s *httpdServer) reviewDevice(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Take and delete a terminal grant atomically. A replay cannot mint a session.
+// Only one poll can begin account checks. Keep its reservation cancellable
+// until the final sign-in decision, without holding a lock across I/O.
 func (d *deviceLogins) take(id, proof, ip string, cancel bool) (deviceGrant, int) {
 	d.Lock()
 	defer d.Unlock()
@@ -338,17 +340,48 @@ func (d *deviceLogins) take(id, proof, ip string, cancel bool) (deviceGrant, int
 	if !cancel && time.Now().Before(g.expires) && !g.rejected && g.username == "" {
 		return deviceGrant{}, http.StatusAccepted
 	}
-	delete(d.pending, id)
 	if cancel {
+		delete(d.pending, id)
 		return deviceGrant{}, http.StatusNoContent
 	}
 	if !time.Now().Before(g.expires) {
+		delete(d.pending, id)
 		return deviceGrant{}, http.StatusGone
 	}
 	if g.rejected {
+		delete(d.pending, id)
 		return deviceGrant{}, http.StatusForbidden
 	}
+	if g.claiming {
+		return deviceGrant{}, http.StatusGone
+	}
+	g.claiming = true
+	d.pending[id] = g
 	return g, http.StatusOK
+}
+
+// Share the final decision with password sign-in and logout. A poll may
+// already be in flight when another tab consumes this browser's forms.
+func (s *httpdServer) claimDeviceLogin(r *http.Request, id string, grant deviceGrant) bool {
+	d := s.devices
+	d.Lock()
+	defer d.Unlock()
+	if !grant.claiming || d.pending[id] != grant {
+		return false
+	}
+	delete(d.pending, id)
+	if !time.Now().Before(grant.expires) || invalidatedJWTTokens.Get(grant.approver) {
+		return false
+	}
+	if grant.loginRef != "" {
+		// A password submission may have started just before the QR was
+		// created, so its request might not contain the device cookie.
+		if invalidatedJWTTokens.Get(grant.loginRef) ||
+			invalidatedJWTTokens.Add(grant.loginRef, time.Now().Add(cookieTokenDuration+time.Minute)) != nil {
+			return false
+		}
+	}
+	return s.revokeClientBindings(r) == nil
 }
 
 // The polling client navigates once, after the session cookie has arrived.
@@ -384,6 +417,8 @@ func (s *httpdServer) pollDevice(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		return
 	}
+	// Also release the reservation on an unsuccessful account check.
+	defer s.devices.take(in.ID, cookie.Value, ip, true)
 	if invalidatedJWTTokens.Get(grant.approver) || common.Config.ExecutePostConnectHook(ip, common.ProtocolHTTP) != nil {
 		w.WriteHeader(http.StatusForbidden)
 		return
@@ -397,6 +432,10 @@ func (s *httpdServer) pollDevice(w http.ResponseWriter, r *http.Request) {
 	defer user.CloseFs()
 	if user.CheckFsRoot(connID) != nil || !time.Now().Before(grant.expires) || invalidatedJWTTokens.Get(grant.approver) {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if !s.claimDeviceLogin(r, in.ID, grant) {
+		w.WriteHeader(http.StatusGone)
 		return
 	}
 	// Issue the regular WebClient cookie for this IP. Keep normal MFA, account

@@ -271,6 +271,10 @@ func (s *httpdServer) handleWebClientLoginPost(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if err := s.verifyClientLogin(r); err != nil {
+		if err == errClientFormUsed {
+			http.Redirect(w, r, webClientLoginPath, http.StatusSeeOther)
+			return
+		}
 		updateLoginMetrics(&dataprovider.User{BaseUser: sdk.BaseUser{Username: username}},
 			dataprovider.LoginMethodPassword, ipAddr, err, r)
 		s.renderClientLoginPage(w, r, util.NewI18nError(err, util.I18nErrorInvalidCSRF))
@@ -304,6 +308,11 @@ func (s *httpdServer) handleWebClientLoginPost(w http.ResponseWriter, r *http.Re
 		logger.Warn(logSender, connectionID, "unable to check fs root: %v", err)
 		updateLoginMetrics(&user, dataprovider.LoginMethodPassword, ipAddr, common.ErrInternalFailure, r)
 		s.renderClientLoginPage(w, r, util.NewI18nError(err, util.I18nErrorFsGeneric))
+		return
+	}
+	if !s.claimClientForm(r) {
+		// A concurrent sign-in won. Never send a second session cookie.
+		http.Redirect(w, r, webClientLoginPath, http.StatusSeeOther)
 		return
 	}
 	s.loginUser(w, r, &user, connectionID, ipAddr, false, s.renderClientLoginPage)

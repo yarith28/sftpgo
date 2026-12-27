@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -139,4 +142,89 @@ func TestLoginTabsIdleWindow(t *testing.T) {
 		}
 		tabsRefresh(t, s, token, c, 403)
 	})
+}
+
+func TestLoginTabsSingleWinner(t *testing.T) {
+	s := tabsFixture(t)
+	a, first := tabsIssue(t, s)
+	b, second := tabsIssue(t, s)
+	// Both tabs initially loaded before either saw a cookie. By submit time
+	// the browser includes both cookies with each form.
+	var accepted atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Go(func() {
+			r := tabsRequest(first, second)
+			r.PostForm = url.Values{csrfFormToken: {[]string{a, b}[i%2]}}
+			if s.claimClientForm(r) {
+				accepted.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if accepted.Load() != 1 {
+		t.Fatalf("got %d successful claims", accepted.Load())
+	}
+	for _, r := range []*http.Request{tabsRequest(), tabsRequest(first, second)} {
+		r.PostForm = url.Values{csrfFormToken: {a}}
+		if err := s.verifyClientLogin(r); err != errClientFormUsed {
+			t.Fatalf("expected retired form, got %v", err)
+		}
+	}
+	tabsRefresh(t, s, a, first, 403)
+	tabsRefresh(t, s, b, second, 403)
+}
+
+func TestLoginTabsDeviceAndPassword(t *testing.T) {
+	s := tabsFixture(t)
+	for _, state := range []string{"together", "logout", "replaced", "password first", "device first"} {
+		t.Run(state, func(t *testing.T) {
+			form, binding := tabsIssue(t, s)
+			password := tabsRequest(binding)
+			password.PostForm = url.Values{csrfFormToken: {form}}
+			poll := tabsRequest(binding, &http.Cookie{Name: deviceCookie, Value: "browser"})
+			_, grant := testDeviceFlow()
+			grant.username, grant.approver = "demo", "phone"
+			grant.loginRef = s.currentLoginBinding(poll)
+			if !s.devices.reserve("request", grant, "") {
+				t.Fatal("reservation failed")
+			}
+			held, status := s.devices.take("request", "browser", grant.ip, false)
+			if status != http.StatusOK {
+				t.Fatal("account checks did not start")
+			}
+			viaQR := func() bool { return s.claimDeviceLogin(poll, "request", held) }
+			switch state {
+			case "logout":
+				s.retireClientForms(httptest.NewRecorder(), tabsRequest(&http.Cookie{Name: deviceCookie, Value: "browser"}))
+				if viaQR() {
+					t.Fatal("signed in after logout")
+				}
+			case "replaced":
+				s.devices.take("request", "browser", grant.ip, true)
+				if viaQR() {
+					t.Fatal("cancelled sign-in completed")
+				}
+			case "password first":
+				if !s.claimClientForm(password) || viaQR() {
+					t.Fatal("earlier password sign-in lost")
+				}
+			case "device first":
+				if !viaQR() || s.claimClientForm(password) {
+					t.Fatal("earlier QR sign-in lost")
+				}
+			default:
+				password.AddCookie(&http.Cookie{Name: deviceCookie, Value: "browser"})
+				result := make(chan bool, 2)
+				go func() { result <- s.claimClientForm(password) }()
+				go func() { result <- viaQR() }()
+				if <-result == <-result {
+					t.Fatal("expected exactly one sign-in")
+				}
+			}
+			if len(s.devices.pending) != 0 || viaQR() {
+				t.Fatal("old request survived")
+			}
+		})
+	}
 }
