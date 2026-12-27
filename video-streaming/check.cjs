@@ -162,6 +162,20 @@ async function check(engine) {
       null,
       { timeout: 11000 },
     );
+    // Wait through both segment boundaries, ignoring initial buffering.
+    await page.locator("#video_player").evaluate((v) => {
+      v.addEventListener("waiting", () => { v.dataset.interrupted = "yes"; });
+    });
+    await page.waitForFunction(
+      () => document.getElementById("video_player").currentTime > 8.5,
+      null,
+      { timeout: 16000 },
+    );
+    assert.equal(
+      await page.locator("#video_player").getAttribute("data-interrupted"),
+      null,
+      "playback stalled after startup",
+    );
     assert.equal(stats.raw + downloads, 0);
     assert.equal(stats.start, 1);
     assert.deepEqual(stats.paths, ["/Short & sweet #1.MKV"]);

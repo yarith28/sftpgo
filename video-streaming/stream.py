@@ -213,7 +213,7 @@ def probe(key):
                     "error",
                     *INPUT,
                     "-show_entries",
-                    "stream=index,codec_type,codec_name,width,height,sample_aspect_ratio,color_transfer,avg_frame_rate,duration:stream_disposition=attached_pic,default:stream_side_data=rotation:format=duration",
+                    "stream=index,codec_type,codec_name,time_base,width,height,sample_aspect_ratio,color_transfer,avg_frame_rate,duration:stream_disposition=attached_pic,default:stream_side_data=rotation:format=duration",
                     "-of",
                     "json",
                     link,
@@ -277,6 +277,12 @@ def probe(key):
         tiers=tiers,
         v=v["index"],
         a=a["index"] if a else None,
+        coarse_audio=[
+            track["index"]
+            for track in aud
+            if track.get("time_base") == "1/1000"
+            and track.get("codec_name") in ("aac", "ac3", "eac3", "mp3", "pcm_s16le")
+        ],
         fps=fps,
         hw=v.get("codec_name")
         in ("h264", "hevc", "vp9", "av1", "mpeg2video", "mpeg4", "prores"),
@@ -288,11 +294,52 @@ def length(m, n):
     return min(float(SEG), m["duration"] - SEG * n)
 
 
+def segment_audio(start, span, lead, coarse):
+    # Keep packets on the same 1024-sample grid even when an HLS boundary
+    # falls halfway through a 48 kHz AAC frame. Allow the decoder, resampler
+    # and AAC encoder to warm up. Read a small amount past the boundary for the final frame.
+    first = start * 48000
+    boundary = (first + 1023) // 1024
+    limit = (first + round(span * 48000) + 1023) // 1024
+    count = max(1, limit - boundary)
+    skip = boundary * 1024 - first
+    warm = 6 if lead else 0
+    # Some containers round packet times to milliseconds. With fixed-block
+    # codecs, recover the sample grid from the packet end (the first packet
+    # may be partially trimmed by the seek). Only adjust coarse timestamps.
+    align = ""
+    pad = 0
+    if coarse:
+        seek = start - lead / 48000
+        pad = 6000
+        align = (
+            f"asetpts=round((PTS+NB_SAMPLES+{seek:.6f}*SR)/128)*128"
+            f"-NB_SAMPLES-{seek:.6f}*SR,"
+        )
+    begin = pad + lead + skip - warm * 1024
+    end = pad + lead + skip + (count + 2) * 1024
+    offset = skip - warm * 1024
+    filters = (
+        f"{align}aresample=48000:async=1:first_pts={-pad},apad,"
+        f"atrim=start_sample={begin}:end_sample={end},"
+        f"asetpts=PTS-STARTPTS{offset:+d}"
+    )
+    # One priming packet plus the warm-up packets are discarded. Keep only
+    # this segment's complete frames, with no extra packets from lookahead.
+    first_packet = 1 + warm
+    select = f"noise=drop='lt(n,{first_packet})+gte(n,{first_packet + count})'"
+    return filters, select
+
+
 def render(key, m, q, n):
     w, h, b = m["tiers"][q]
     start = SEG * n
     span = length(m, n)
     rate = m["fps"]
+    lead = 9600 if start and m["a"] is not None else 0
+    seek = start - lead / 48000
+    # Trim video exactly at the advertised end. Audio needs some input
+    # beyond that point for the encoder's final overlap window.
     scale = "scale=%s:%s:flags=fast_bilinear,setsar=1" % (w, h)
     with local_source(key) as src:
         for attempt in range(2):
@@ -311,11 +358,11 @@ def render(key, m, q, n):
                 cmd += ["-hwaccel", "videotoolbox"]
             cmd += [
                 "-ss",
-                str(start),
+                "%.6f" % seek,
                 "-i",
                 src,
                 "-t",
-                "%.6f" % span,
+                "%.6f" % (span + lead / 48000 + 0.10),
                 "-map",
                 "0:" + str(m["v"]),
                 "-map_metadata",
@@ -325,10 +372,11 @@ def render(key, m, q, n):
                 "-sn",
                 "-dn",
             ]
-            vf = "fps=fps=%d:start_time=0," % rate + scale
+            vf = f"setpts=PTS-{lead}/48000/TB,fps=fps={rate}:start_time=0," + scale
             if m["hdr"]:
                 vf += ",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
             vf += ",format=yuv420p,tpad=stop_mode=clone:stop_duration=0.15"
+            vf += ",trim=end_frame=%d" % max(1, math.ceil(span * rate - 1e-7))
             cmd += [
                 "-vf",
                 vf,
@@ -358,12 +406,8 @@ def render(key, m, q, n):
                 "avc1",
             ]
             if m["a"] is not None:
-                # Align 1024-sample AAC frames between adjacent qualities and skip encoder priming.
-                skip = 512 if n % 2 else 0
-                frames = 187 if n % 2 else 188
-                audio = (
-                    "aresample=48000:async=1:first_pts=0,apad,atrim=start_sample=%d:end_sample=%d,asetpts=PTS-STARTPTS+%d"
-                    % (skip, skip + frames * 1024, skip)
+                audio, packets = segment_audio(
+                    start, span, lead, m["a"] in m.get("coarse_audio", ())
                 )
                 cmd += [
                     "-map",
@@ -379,7 +423,7 @@ def render(key, m, q, n):
                     "-af",
                     audio,
                     "-bsf:a",
-                    "noise=drop='eq(n,0)'",
+                    packets,
                 ]
             else:
                 cmd += ["-an"]

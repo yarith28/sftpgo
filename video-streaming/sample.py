@@ -1,5 +1,6 @@
 """Isolated playback check. No existing login, database or data drive is used."""
 
+import array
 import base64
 import contextlib
 import http.client
@@ -33,6 +34,47 @@ for port in [settings[k] for k in ("web_port", "watch_port", "reader_port")]:
     with socket.socket() as s:
         s.bind(("127.0.0.1", port))
 env = {k: v for k, v in os.environ.items() if not k.upper().startswith("SFTPGO_")}
+
+
+def check_joins(parts):
+    # Adjacent timestamps alone can hide a short fade or silence from
+    # encoder priming. Decode the joined segments and check the tone too.
+    packets = json.loads(
+        subprocess.run(
+            [
+                bin_dir / "ffprobe", "-v", "error", "-f", "mpegts",
+                "-show_entries", "packet=stream_index,pts", "-of", "json", "pipe:0",
+            ],
+            input=parts, capture_output=True, check=True, timeout=15,
+        ).stdout
+    )["packets"]
+    for stream, step in ((0, 3750), (1, 1920)):  # 24 fps, AAC at 48 kHz
+        pts = [int(p["pts"]) for p in packets if p["stream_index"] == stream]
+        assert pts and pts[0] == 90000 and pts[-1] >= 900000 - step
+        assert all(b - a == step for a, b in zip(pts, pts[1:])), stream
+    samples = array.array("h")
+    samples.frombytes(
+        subprocess.run(
+            [
+                ff, "-v", "error", "-f", "mpegts", "-i", "pipe:0", "-map", "0:a:0",
+                "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1",
+            ],
+            input=parts, capture_output=True, check=True, timeout=15,
+        ).stdout
+    )
+    if sys.byteorder != "little":
+        samples.byteswap()
+    assert len(samples) >= 9 * 48000
+
+    def energy(i):
+        return sum(x * x for x in samples[i : i + 96])  # 2 ms
+
+    reference = energy(48000)
+    assert reference > 0
+    for second in (4, 8):
+        center = second * 48000
+        minimum = min(energy(i) for i in range(center - 2400, center + 2400, 96))
+        assert minimum > reference / 4, f"audio dropout at {second}s"
 
 
 @contextlib.contextmanager
@@ -204,9 +246,16 @@ with tempfile.TemporaryDirectory(prefix="sample-") as temp:
             "lavfi",
             "-i",
             "testsrc2=size=640x360:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=997:sample_rate=48000",
             "-t",
             "9",
-            "-an",
+            "-c:a",
+            "aac",
+            "-ac",
+            "2",
             "-c:v",
             "h264_videotoolbox",
             "-allow_sw",
@@ -272,11 +321,14 @@ with tempfile.TemporaryDirectory(prefix="sample-") as temp:
         for q in range(len(meta["tiers"])):
             index = str(q) + "/index.m3u8"
             streams[index] = ok(folder + index).decode()
+            parts = []
             for n in range(3):
                 part = str(q) + "/" + str(n) + ".ts"
                 data = ok(folder + part)
                 assert data.startswith(b"G") and len(data) % 188 == 0
+                parts.append(data)
                 streams[part] = base64.b64encode(data).decode()
+            check_joins(b"".join(parts))
         assert request(folder + "0/0.ts", anonymous=True)[0] == 403
         meta["id"] = "sample123"
         print(

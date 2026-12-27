@@ -28,7 +28,7 @@ python3 -I video-streaming/sample.py "$package" "$stage/candidate" "$media_bin" 
 node video-streaming/check.cjs "$stage/sample.json" chromium webkit
 ```
 
-The first command uses temporary accounts, a fresh SQLite database, a generated nine-second clip and loopback ports 19080–19082. It checks sign-in, Range reads via the helper, playlists, multiple qualities, actual segment generation and rejection of anonymous stream requests. The second replays the test fixture on loopback in Chrome and a phone-sized WebKit window. It checks click and tap, keyboard cancellation, playback progress without an original-file request, explicit download, sorting, direct Play and folder navigation. Keep the generated fixture out of Git.
+The first command uses temporary accounts, a fresh SQLite database, a generated nine-second clip and loopback ports 19080–19082. It checks sign-in, Range reads via the helper, playlists, multiple qualities, actual segment generation and rejection of anonymous stream requests. It also checks packet timing and decodes a continuous tone across the four- and eight-second joins to catch short audio gaps. The second replays the test fixture on loopback in Chrome and a phone-sized WebKit window. It checks click and tap, keyboard cancellation, playback progress without an original-file request, explicit download, sorting, direct Play and folder navigation. Keep the generated fixture out of Git.
 
 ## Integrate with a private installation
 
