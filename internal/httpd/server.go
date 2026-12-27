@@ -173,7 +173,6 @@ func (s *httpdServer) renderClientLoginPage(w http.ResponseWriter, r *http.Reque
 		Title:          util.I18nLoginTitle,
 		CurrentURL:     webClientLoginPath,
 		Error:          err,
-		CSRFToken:      createCSRFToken(w, r, s.csrfTokenAuth, rand.Text(), webBaseClientPath),
 		Branding:       s.binding.webClientBranding(),
 		Languages:      s.binding.languages(),
 		FormDisabled:   s.binding.isWebClientLoginFormDisabled(),
@@ -181,6 +180,9 @@ func (s *httpdServer) renderClientLoginPage(w http.ResponseWriter, r *http.Reque
 	}
 	if s.devices != nil && isTLS(r) {
 		data.DeviceSignInURL = webBaseClientPath + "/device/sign-in"
+		data.CSRFToken = s.issueClientForm(w, r, "")
+	} else {
+		data.CSRFToken = createCSRFToken(w, r, s.csrfTokenAuth, rand.Text(), webBaseClientPath)
 	}
 	if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
 		data.CurrentURL += "?next=" + url.QueryEscape(target)
@@ -203,6 +205,7 @@ func (s *httpdServer) renderClientLoginPage(w http.ResponseWriter, r *http.Reque
 
 func (s *httpdServer) handleWebClientLogout(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodySize)
+	s.retireClientForms(w, r)
 	removeCookie(w, r, webBaseClientPath)
 	s.logoutOIDCUser(w, r)
 
@@ -229,6 +232,9 @@ func (s *httpdServer) handleWebClientChangePwdPost(w http.ResponseWriter, r *htt
 }
 
 func (s *httpdServer) handleClientWebLogin(w http.ResponseWriter, r *http.Request) {
+	if s.redirectSignedInClient(w, r) {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodySize)
 	hasAdmin, err := dataprovider.HasAdmin()
 	if err != nil {
@@ -244,6 +250,9 @@ func (s *httpdServer) handleClientWebLogin(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *httpdServer) handleWebClientLoginPost(w http.ResponseWriter, r *http.Request) {
+	if s.redirectSignedInClient(w, r) {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodySize)
 
 	ipAddr := util.GetIPFromRemoteAddress(r.RemoteAddr)
@@ -261,7 +270,7 @@ func (s *httpdServer) handleWebClientLoginPost(w http.ResponseWriter, r *http.Re
 			util.NewI18nError(dataprovider.ErrInvalidCredentials, util.I18nErrorInvalidCredentials))
 		return
 	}
-	if err := verifyLoginCookieAndCSRFToken(r, s.csrfTokenAuth); err != nil {
+	if err := s.verifyClientLogin(r); err != nil {
 		updateLoginMetrics(&dataprovider.User{BaseUser: sdk.BaseUser{Username: username}},
 			dataprovider.LoginMethodPassword, ipAddr, err, r)
 		s.renderClientLoginPage(w, r, util.NewI18nError(err, util.I18nErrorInvalidCSRF))
@@ -808,6 +817,7 @@ func (s *httpdServer) loginUser(
 		errorFunc(w, r, util.NewI18nError(err, util.I18nError500Message))
 		return
 	}
+	s.retireClientForms(w, r)
 	if audience == tokenAudienceWebClientPartial {
 		redirectPath := webClientTwoFactorPath
 		if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {

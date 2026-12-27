@@ -19,6 +19,14 @@ A scan by itself grants no access. The reference expires after two minutes. If t
 - A signed-in browser opens its existing account. Sign out first to switch accounts. Signing out on the phone before redemption invalidates the outstanding approval. Once the new browser has its own session, sign out there separately.
 - The QR service allows eight pending requests per IP and 128 on the listener. Replacements count toward a separate rolling two-minute limit of 24 QR images per IP and 384 per listener. These limits apply to the source address reported by the trusted proxy, which some clients may share.
 
+## Password forms in multiple tabs
+
+The HTTPS WebClient with device sign-in enabled gives each password form its own signed token. New tabs reuse a valid anonymous browser binding without replacing the account session. Even simultaneous first visits can finish in either order. Completing sign-in retires the pre-login bindings. A stale tab will follow the browser's current account or second-factor step. Sign out before switching accounts.
+
+Each form expires after one configured cookie lifetime without activity (12 hours when `httpd.cookie_lifetime` is 720 minutes). Typing, clicking, touching or scrolling on a visible sign-in form requests renewal for that form only. The renewal request sends the hidden token with the browser's normal cookies. It never sends the username or password fields. An idle page does not send a periodic keepalive. Renewal requires JavaScript and a connection to the server before the deadline. A form that has expired or lost its browser binding needs a fresh page. Reload any login tabs left open from a previous build.
+
+The rule applies before password sign-in. Authenticated sessions, MFA and the two-minute QR window retain their own limits. Use the executable and matching common login template together.
+
 ## Enable
 
 Build from the fork with the Go version specified in `go.mod` and the prerequisites for your chosen SFTPGo backends. Set `SFTPGO_DEVICE_SIGNIN_ORIGIN` only for the intended WebClient process, to the canonical HTTPS origin, for example `https://files.example.test` with no trailing slash. Leave it unset to disable this addition. It is disabled for shared mode, OIDC bindings and WebClients with form login turned off. Use a trusted reverse proxy configured for the real client address and HTTPS scheme. Reject foreign origins at the edge and preserve the same-origin checks. Keep the entire WebClient behind your intended access controls.
@@ -31,9 +39,11 @@ Use a disposable instance, generated credentials and two separate browser profil
 
 ```sh
 cd internal/httpd
-go test -run '^TestDevice' $(go list -f '{{join .GoFiles " "}}') device_login_test.go
+go test -run '^Test(Device|LoginTabs)' $(go list -f '{{join .GoFiles " "}}') device_login_test.go login_tabs_test.go
 ```
 
 Check a successful scan, declining a request, reuse of the same phone tab, expiration, cancellation and a second attempt to claim the same request. Confirm that another browser cannot claim the QR, an unsigned visitor cannot decide, and signing out on one browser leaves the other signed in. Verify ordinary login with the feature disabled. Keep a matching executable and template pair for rollback.
 
 For regression testing, replace a code while the phone still displays its confirmation page, then try the old approval. Race two decisions and confirm only one succeeds. Sign out of the approving account before the first poll. Sign in normally in a second tab while a code is pending. Confirm the existing session survives. Interrupt a review, a decision response and the polling connection separately. Test an MFA account with a fresh second factor on the new browser.
+
+Open the password page in two tabs of one browser and submit the first. Repeat in reverse order and with simultaneous first loads. Check that opening a new login page while signed in preserves the existing session. Test expiry with a shortened cookie lifetime on a disposable instance. Leave one form untouched and interact with the other before the deadline. Only the active form should remain usable.

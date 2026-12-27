@@ -85,13 +85,15 @@ func (s *httpdServer) registerDevices() {
 		body []byte
 	}{
 		"sign-in": {"text/html", deviceHTML}, "approve": {"text/html", deviceHTML},
-		"screen.js": {"application/javascript", deviceJS}, "screen.css": {"text/css", deviceCSS},
+		"sign-in.js": {"application/javascript", loginTabsJS},
+		"screen.js":  {"application/javascript", deviceJS}, "screen.css": {"text/css", deviceCSS},
 	} {
 		group.Get(path+key, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", asset.mime+"; charset=utf-8")
 			_, _ = w.Write(asset.body)
 		})
 	}
+	group.Post(path+"form-activity", s.renewClientForm)
 	group.Post(path+"start", s.startDevice)
 	group.Post(path+"cancel", s.pollDevice)
 	group.Post(path+"poll", s.pollDevice)
@@ -221,14 +223,20 @@ func setDeviceProof(w http.ResponseWriter, value string, seconds int) {
 
 // Another tab may have completed an ordinary login while the QR was open.
 // Never silently replace a valid WebClient session or a pending MFA step.
-func (s *httpdServer) deviceSessionActive(r *http.Request) bool {
+func (s *httpdServer) activeClientSession(r *http.Request) *jwt.Claims {
 	c, err := jwt.VerifyRequest(s.tokenAuth, r, jwt.TokenFromCookie)
-	return err == nil && c.ID != "" && c.HasAnyAudience([]string{tokenAudienceWebClient, tokenAudienceWebClientPartial}) &&
-		!invalidatedJWTTokens.Get(c.ID) && validateIPForToken(c, util.GetIPFromRemoteAddress(r.RemoteAddr)) == nil
+	if err != nil || c.ID == "" || !c.HasAnyAudience([]string{tokenAudienceWebClient, tokenAudienceWebClientPartial}) ||
+		invalidatedJWTTokens.Get(c.ID) || validateIPForToken(c, util.GetIPFromRemoteAddress(r.RemoteAddr)) != nil {
+		return nil
+	}
+	if checkTokenSignature(r.WithContext(jwt.NewContext(r.Context(), c, nil)), c) != nil {
+		return nil
+	}
+	return c
 }
 
 func (s *httpdServer) startDevice(w http.ResponseWriter, r *http.Request) {
-	if s.deviceSessionActive(r) {
+	if s.activeClientSession(r) != nil {
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
@@ -364,7 +372,7 @@ func (s *httpdServer) pollDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := util.GetIPFromRemoteAddress(r.RemoteAddr)
 	cancel := strings.HasSuffix(r.URL.Path, "/cancel")
-	if !cancel && s.deviceSessionActive(r) {
+	if !cancel && s.activeClientSession(r) != nil {
 		s.devices.take(in.ID, cookie.Value, ip, true)
 		w.WriteHeader(http.StatusConflict)
 		return

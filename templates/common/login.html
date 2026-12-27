@@ -69,6 +69,7 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
 									</span>
 								</button>
         {{- if .DeviceSignInURL}}
+        <script defer {{- if .CSPNonce}} nonce="{{.CSPNonce}}"{{- end}} src="{{.DeviceSignInURL}}.js"></script>
         <a href="{{.DeviceSignInURL}}" id="device_sign_in" class="btn btn-lg btn-light-primary w-100 mb-5">Sign in with QR code</a>
         {{- end}}
 								{{- end}}
