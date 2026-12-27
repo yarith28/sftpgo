@@ -1,0 +1,7 @@
+__pycache__/
+watch.json
+bin/
+build/
+node_modules/
+sample.json
+.ruff_cache/

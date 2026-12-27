@@ -1,0 +1,211 @@
+(() => {
+  'use strict';
+  const base = '/web/client/watch/';
+  const video = document.querySelector('#video_player');
+  const toolbar = document.querySelector('#watch-controls');
+  const quality = document.querySelector('#watch-quality');
+  const note = document.querySelector('#watch-note');
+  const raw = document.querySelector('#watch-original');
+  const retry = document.querySelector('#watch-retry');
+  const videoPath = /\.(mp4|m4v|mov|mkv|webm|avi|flv|mpg|mpeg|ts|mts|m2ts|mxf|wmv|asf|3gp|3g2|ogv|vob|divx|f4v|m2v|hevc|h264)$/i;
+
+  // The SFTPGo filename is a download link. Delegate so paging, sorting and
+  // updating the directory never remove the choice or add duplicate handlers.
+  document.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    const link = event.target.closest('#file_manager_list_body a.text-gray-800[href]');
+    if (!link || link.origin !== location.origin || link.pathname !== '/web/client/files') return;
+    const path = new URL(link.href).searchParams.get('path');
+    const play = link.closest('tr')?.querySelector('[data-kt-filemanager-table-action="view_media"]');
+    if (!play || !path || !videoPath.test(path)) return;
+    event.preventDefault();
+    if (document.getElementById('watch-choice')) return;
+
+    const choice = document.createElement('dialog');
+    choice.id = 'watch-choice';
+    choice.className = 'bg-body text-body border-0 rounded-3 shadow-lg p-7';
+    choice.style.width = 'min(30rem, 92vw)';
+    choice.setAttribute('aria-labelledby','watch-heading');
+    choice.setAttribute('aria-describedby','watch-filename');
+    choice.innerHTML = `
+      <h2 id="watch-heading" class="fs-3 fw-bold mb-3">Play or download?</h2>
+      <p id="watch-filename" dir="auto" class="text-break text-gray-700 mb-6"></p>
+      <div class="d-flex flex-column gap-3">
+        <button type="button" class="btn btn-primary" autofocus>Play</button>
+        <a class="btn btn-light-primary" download>Download original</a>
+        <button type="button" class="btn btn-light">Cancel</button>
+      </div>`;
+    choice.querySelector('#watch-filename').textContent = link.textContent;
+    const [start, cancel] = choice.querySelectorAll('button');
+    const save = choice.querySelector('a');
+    save.href = link.href;
+    start.onclick = () => { choice.close(); play.click(); };
+    save.onclick = cancel.onclick = () => choice.close();
+    choice.onclose = () => choice.remove();
+    document.body.appendChild(choice);
+    choice.showModal();
+  }, true);
+
+  let current, pending, engine, script, active = 0, measured = '', resumeAt = 0;
+  function write(s) { note.textContent = s; }
+  function release() {
+    active++;
+    if (pending) pending.abort();
+    pending = null;
+    if (engine) engine.destroy();
+    engine = null;
+    video.onresize = video.onplaying = video.onwaiting = video.onloadedmetadata = video.onerror = null;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    measured = '';
+  }
+  function stop() {
+    release();
+    current = null;
+    toolbar.hidden = true;
+    quality.onchange = null;
+    quality.replaceChildren();
+    resumeAt = 0;
+    write('');
+  }
+  function library() {
+    if (window.Hls) return Promise.resolve(window.Hls);
+    if (!script) script = new Promise((resolve,reject) => {
+      const tag = document.createElement('script');
+      tag.src = base+'hls.min.js';
+      tag.onload = () => resolve(window.Hls);
+      tag.onerror = () => {script=null;reject(new Error('Player unavailable'));};
+      document.head.appendChild(tag);
+    });
+    return script;
+  }
+  function failure(msg) {
+    if (!current) return;
+    retry.hidden = false;
+    write(msg);
+  }
+  function playing() {
+    const v = video;
+    const r = v.videoWidth ? v.videoWidth+' × '+v.videoHeight : measured;
+    write((quality.value==='auto'?'Auto':'Selected')+(r?' · '+r:''));
+  }
+  function playFrom(t,seq) {
+    if (seq!==active) return;
+    video.onloadedmetadata = () => {
+      if (t>0 && t<video.duration && Math.abs(video.currentTime-t)>1) video.currentTime=t;
+    };
+    video.play().catch(err => {
+      if (seq===active && err.name==='NotAllowedError') write('Tap play to begin');
+    });
+  }
+  function nativeStart(url,t,seq) {
+    video.onerror = () => {if(seq===active) failure('Playback stopped. Retry or open the original.');};
+    video.src=url;
+    video.load();
+    playFrom(t,seq);
+  }
+  async function adapt(file,from) {
+    release();
+    current=file;
+    const seq=active;
+    toolbar.hidden=false;
+    retry.hidden=true;
+    raw.href=file.href;
+    quality.disabled=true;
+    quality.replaceChildren(new Option('Auto','auto'));
+    quality.onchange=null;
+    write('Preparing video…');
+    pending=new AbortController();
+    try {
+      const res=await fetch(base+'start',{method:'POST',credentials:'same-origin',cache:'no-store',
+        headers:{'Content-Type':'application/json','X-NAS-Player':'1'},
+        body:JSON.stringify({path:file.path}),signal:pending.signal});
+      if(seq!==active)return;
+      if(!res.ok){failure(res.status===403?'Sign in again to play this file.':'Unable to prepare this video. Try the original.');return;}
+      const meta=await res.json();
+      if(seq!==active)return;
+      const folder=base+meta.id+'/';
+      const master=folder+'master.m3u8';
+      meta.tiers.forEach(([w,h,k],i)=>quality.add(new Option(w+' × '+h+' · '+Number((k/1000).toFixed(2))+' Mbps',String(i))));
+      video.onplaying=()=>{if(seq===active){retry.hidden=true; playing();}};
+      video.onwaiting=()=>{if(seq===active && retry.hidden)write('Buffering…');};
+      video.onresize=()=>{if(seq===active && retry.hidden && video.videoWidth && video.readyState>=2) playing();};
+      quality.disabled=false;
+      write('Connecting…');
+      const native=!!video.canPlayType('application/vnd.apple.mpegurl');
+      if(native && /iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        quality.onchange=()=>{
+          if (seq!==active)return;
+          const at=video.currentTime || 0;
+          nativeStart(quality.value==='auto'?master:folder+quality.value+'/index.m3u8',at,seq);
+        };
+        nativeStart(master,from,seq);
+        return;
+      }
+      const H=await library();
+      if(seq!==active)return;
+      if(!H || !H.isSupported()){
+        if(native){quality.disabled=true;nativeStart(master,from,seq);}
+        else failure('This browser cannot play adaptive video.');
+        return;
+      }
+      const h=new H({startPosition:from||-1,startLevel:Math.min(2,meta.tiers.length-1),
+        enableWorker:true,backBufferLength:20,maxBufferLength:24,maxMaxBufferLength:40,
+        maxBufferSize:38*1024*1024,capLevelToPlayerSize:true,abrBandWidthFactor:0.82,
+        abrBandWidthUpFactor:0.65,abrEwmaDefaultEstimate:1600000});
+      engine=h;
+      let ceiling=meta.tiers.length-1, fast=0, recovered=false;
+      const ev=H.Events;
+      h.on(ev.MANIFEST_PARSED,()=>playFrom(from,seq));
+      h.on(ev.LEVEL_SWITCHED,(_,data)=>{
+        if(seq!==active)return;
+        const item=h.levels[data.level];
+        if(item) measured=item.width+' × '+item.height;
+        if(!video.paused) playing();
+      });
+      // Include server preparation time in addition to the player's bandwidth measurement.
+      h.on(ev.FRAG_LOADED,(_,data)=>{
+        if(seq!==active || quality.value!=='auto' || data.frag.type!=='main')return;
+        const frag=data.frag;
+        const elapsed=(frag.stats.loading.end-frag.stats.loading.start)/1000;
+        if(!frag.duration || elapsed<=0)return;
+        if(elapsed>frag.duration*0.88 && frag.level>0){
+          ceiling=Math.max(0,frag.level-1);fast=0;
+          h.autoLevelCapping=ceiling;h.nextAutoLevel=ceiling;
+        }else if(elapsed<frag.duration*0.63 && ++fast>=4){
+          fast=0;ceiling=Math.min(ceiling+1,h.levels.length-1);
+          if(ceiling>=h.levels.length-1) h.autoLevelCapping=-1;else h.autoLevelCapping=ceiling;
+        }
+      });
+      quality.onchange=()=>{
+        if(seq!==active)return;
+        const useAuto=quality.value==='auto';
+        h.capLevelToPlayerSize=useAuto;
+        if(useAuto){h.currentLevel=-1;return;}
+        const [w,hgt]=meta.tiers[Number(quality.value)];
+        const idx=h.levels.findIndex(l=>l.width===w && l.height===hgt);
+        if(idx>=0){h.autoLevelCapping=-1;h.currentLevel=idx;}
+      };
+      h.on(ev.ERROR,(_,data)=>{
+        if(seq!==active||!data.fatal)return;
+        if(!recovered&&data.type===H.ErrorTypes.MEDIA_ERROR){recovered=true;h.recoverMediaError();return;}
+        resumeAt=video.currentTime||0;
+        failure('Playback stopped. Retry or open the original.');
+      });
+      h.attachMedia(video);
+      h.loadSource(master);
+    } catch(err) {if(seq===active && err.name!=='AbortError')failure('Unable to start playback. Try again.');}
+  }
+  retry.onclick=()=>{if(current)adapt(current,video.currentTime||resumeAt);};
+  window.NASVideo={
+    open(name,href){
+      stop();
+      const source=new URL(href,location.href);
+      const path=source.searchParams.get('path');
+      if(source.origin!==location.origin || !path || !videoPath.test(path)) return false;
+      adapt({path,href:source.href},0);
+      return true;
+    },stop
+  };
+})();

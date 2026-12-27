@@ -1,0 +1,7 @@
+{
+  "host": "files.example.test",
+  "client_networks": ["127.0.0.1/32"],
+  "web_port": 19080,
+  "watch_port": 19081,
+  "reader_port": 19082
+}
