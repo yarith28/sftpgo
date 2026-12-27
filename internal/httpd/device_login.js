@@ -4,6 +4,7 @@
     var id = '', revision = 0, suspended = false;
     var $ = function (name) { return document.getElementById(name); };
     var deadline, timer, pollTimer, imageTimer, active = true, deciding = false, polling = false, csrf, code;
+    var deferredFiles = false, deferredStart = false;
     var instructions = 'Scan with a phone already signed in. Compare both numbers before approving.';
     // Scan links can open in the same tab. Drop the old controls immediately
     // and never let its delayed review or decision update the next request.
@@ -35,6 +36,21 @@
             }
         });
     } else {
+        // A hidden requester must not start new polls. On return, check
+        // the existing code before revealing it or starting another timer.
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) {
+                revision++;
+                if (active && code) hideRequest();
+            } else if (deferredFiles) {
+                openFiles();
+            } else if (deferredStart) {
+                display();
+            } else if (active && code) {
+                clearTimeout(pollTimer);
+                poll();
+            }
+        });
         // TV browsers do not all translate directional keys into Tab.
         // Keep Enter native and never select an approval on the phone.
         document.addEventListener('keydown', function (event) {
@@ -120,7 +136,7 @@
     }
     window.addEventListener('pagehide', function () {
         revision++;
-        suspended = false;
+        suspended = deferredStart = deferredFiles = false;
         cancel();
         stop();
     });
@@ -174,20 +190,39 @@
         timer = setInterval(tick, 500);
         tick();
     }
+    function hideRequest() {
+        clearTimeout(pollTimer);
+        $('scan').hidden = $('match').hidden = true;
+        $('panel').className = '';
+        $('title').textContent = 'Checking sign-in…';
+        $('message').textContent = 'Wait for the current code.';
+    }
+    function revealRequest() {
+        $('panel').className = 'showQR';
+        $('title').textContent = 'Scan to sign in';
+        $('message').textContent = instructions;
+        $('scan').hidden = $('match').hidden = false;
+    }
     function openFiles() {
         // Use a fixed local route. The WebClient handles any required MFA.
         stop();
-        location.replace('../files');
+        // A poll sent just before switching away may already have completed.
+        deferredFiles = document.hidden;
+        if (!deferredFiles) location.replace('../files');
     }
     function reconnect() {
         polling = false;
         if (!active) return;
+        // At zero, the countdown has already cleared the code and timer.
+        // Finish even while hidden so returning always offers a retry.
         if (Date.now() >= deadline) return expired();
+        if (document.hidden) return;
         $('message').textContent = 'Reconnecting… Keep this screen open.';
         pollTimer = setTimeout(poll, 3000);
     }
     function poll() {
-        if (!active || polling) return;
+        if (!active || polling || document.hidden) return;
+        var request = revision;
         if (Date.now() >= deadline) return expired();
         polling = true;
         post('poll', {id:id}).then(function (r) {
@@ -196,7 +231,9 @@
             if (r.status === 204 || r.status === 409) return openFiles();
             if (r.status === 202) {
                 if (Date.now() >= deadline) return expired();
-                $('message').textContent = instructions;
+                if (document.hidden) return;
+                if (request !== revision) return poll();
+                revealRequest();
                 pollTimer = setTimeout(poll, 2000);
             } else if (r.status >= 500 || r.status === 429) reconnect();
             else if (r.status === 410) expired();
@@ -209,7 +246,7 @@
             } else failed();
         }).catch(reconnect);
     }
-    function showImage(info) {
+    function showImage(info, request) {
         var qr = $('qr');
         id = info.id;
         $('back').onclick = cancel;
@@ -226,12 +263,15 @@
             if (!qr.naturalWidth || !qr.naturalHeight) return unreadable();
             clearTimeout(imageTimer);
             qr.onload = qr.onerror = null;
-            $('panel').className = 'showQR';
-            $('title').textContent = 'Scan to sign in';
-            $('message').textContent = instructions;
-            $('scan').hidden = false;
             match(info);
-            if (active) pollTimer = setTimeout(poll, 1500);
+            if (!active) return;
+            if (document.hidden) return hideRequest();
+            if (request !== revision) {
+                hideRequest();
+                return poll();
+            }
+            revealRequest();
+            pollTimer = setTimeout(poll, 1500);
         };
         imageTimer = setTimeout(unreadable, 8000);
         qr.src = info.qr;
@@ -243,12 +283,15 @@
         $('again').hidden = true;
         $('title').textContent = 'Connecting…';
         $('message').textContent = 'Requesting a new sign-in code.';
+        deferredStart = document.hidden;
+        if (deferredStart) return;
+        var request = revision;
         post('start', {}).then(function (r) {
             if (!active) return;
             if (r.status === 409) return openFiles();
             if (r.status === 429) return finish('Please wait', 'Try again in two minutes.', true);
             if (!r.ok) throw Error();
-            showImage(r.info);
+            showImage(r.info, request);
         }).catch(failed);
     }
     function needLogin() {

@@ -15,6 +15,8 @@ A scan by itself grants no access. The reference expires after two minutes. If t
 
 - On the TV, use the arrow keys to select **Get a new code** or **Use password instead**, then press Enter. The password link remains available if the QR script fails to load.
 - **Get a new code** requests one code on the current page. If the connection drops, you can try again when it returns. The TV waits for the QR image to load before showing the matching number or checking for approval. If the image fails to load within eight seconds, the TV attempts to cancel that request and offers a new code or password sign-in.
+- Switching away from the TV sign-in page hides the code and stops new checks. Returning checks the same request before showing the code or opening files. The two-minute deadline stays the same. A check already sent can still sign the device in, even if the page is hidden.
+- If you switch away during the password form check, the browser cancels the pending submission and clears the password field. Enter your password again to continue. Leaving the page cannot recall a submission already sent.
 - Scanning another code in the same phone tab clears the previous approval. A late response for an older scan cannot replace the displayed request. A decision you already sent may still finish on its original device.
 - Switching away from a pending approval hides the number and buttons. When you return, the phone checks the request again. If the TV canceled or replaced it, scan the current code. Returning never sends an approval.
 - The phone displays the same six digits as the new browser. Confirm them visually and tap once. The number helps you identify the screen. The server cannot tell whether you actually compared it.
@@ -50,7 +52,7 @@ cd internal/httpd
 go test -run '^Test(Device|LoginTabs)' $(go list -f '{{join .GoFiles " "}}') device_login_test.go login_tabs_test.go
 ```
 
-Run `node video-streaming/check-signin.cjs` from the repository root with Playwright, Chromium and WebKit installed. If using installed Chrome, set `CHROME_CHANNEL=chrome`. This test intercepts the browser requests locally. It tests stalled responses, a login check that finishes after sleep, a missing QR script, TV navigation, recovery after an offline retry or a broken image, returning to a canceled request, replies crossing the countdown deadline and two successive scans with late replies.
+Run `node video-streaming/check-signin.cjs` from the repository root with Playwright, Chromium and WebKit installed. If using installed Chrome, set `CHROME_CHANNEL=chrome`. This test intercepts the browser requests locally. It tests stalled responses, a login check that finishes after sleep, a missing QR script, TV navigation, recovery after an offline retry or a broken image, switching tabs during password checks, returning to a canceled request, replies crossing the countdown deadline on visible and hidden screens and two successive scans with late replies.
 
 Check a successful scan, declining a request, reuse of the same phone tab, expiration, cancellation and a second attempt to claim the same request. Confirm that another browser cannot claim the QR, an unsigned visitor cannot decide, and signing out on one browser leaves the other signed in. Verify ordinary login with the feature disabled. Keep a matching executable and template pair for rollback.
 

@@ -48,8 +48,15 @@
             notice.hidden = false;
         }
     }
+    function stopHiddenSubmit() {
+        if (!pending || !pending.submit) return;
+        cancel();
+        form.querySelector('input[name="password"]').value = '';
+        notice.textContent = 'Sign-in paused when you switched away. Enter your password again to sign in.';
+        notice.hidden = false;
+    }
     function check(submit) {
-        if (closed || leaving || sending) return;
+        if (closed || leaving || sending || document.hidden) return;
         // Give a slow activity request time to finish while typing.
         if (!submit && pending) {
             timer = null;
@@ -81,6 +88,7 @@
             return res.json();
         }).then(function (data) {
             if (pending !== job) return;
+            if (submit && document.hidden) return stopHiddenSubmit();
             // After sleep, a network task can run before the timeout.
             // Never submit a password on the strength of a late response.
             if (Date.now() >= job.deadline) return failed(job);
@@ -127,6 +135,7 @@
     }, true);
     document.addEventListener('visibilitychange', function () {
         if (document.hidden) {
+            stopHiddenSubmit();
             clearTimeout(timer);
             timer = null;
         }

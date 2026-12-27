@@ -27,6 +27,10 @@ async function check(browser, scenario) {
     const errors = [];
     let submitted = 0;
     page.on('pageerror', err => errors.push(err.message));
+    const visibility = hidden => page.evaluate(hidden => {
+        Object.defineProperty(document, 'hidden', {configurable:true, value:hidden});
+        document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
     await page.route('**/*', route => {
         const request = route.request();
         if (!request.url().startsWith(base)) return route.abort();
@@ -57,13 +61,22 @@ async function check(browser, scenario) {
             }
             if (mode === 'old-tv') return new Promise(() => {});
             const info = {seconds:120, code:'123456', csrf:'example', device:'TV', account:'demo', ip:'example'};
+            if (mode === 'switch-request') {
+                if (action === 'start') return {ok:true, status:200, json:async () => ({...info, id:'example', qr:png})};
+                return new Promise(resolve => { window.release = () => resolve({ok:false, status:410}); });
+            }
+            if (mode === 'hidden-submit') {
+                return new Promise(resolve => {
+                    window.release = () => resolve({ok:true, status:200, json:async () => ({token:'renewed'})});
+                });
+            }
             if (mode === 'offline-retry' || mode === 'image-error') {
                 if (action === 'cancel') return {ok:true, status:204};
                 if (mode === 'offline-retry' && window.calls.length < 3) throw Error('Offline');
                 const qr = mode === 'image-error' && window.calls.length === 1 ? 'data:image/png;base64,AA==' : png;
                 return {ok:true, status:200, json:async () => ({...info, id:'example', qr})};
             }
-            if (mode === 'finishing' || mode === 'last-poll') {
+            if (mode === 'finishing' || mode === 'last-poll' || mode === 'hidden-expiry') {
                 if (action === 'review' || action === 'start') {
                     return {ok:true, status:200, json:async () => ({
                         ...info, id:'example', seconds:6, qr:png
@@ -127,21 +140,47 @@ async function check(browser, scenario) {
             await page.evaluate(() => window.release(204));
             await page.getByText('Sign-in approved').waitFor();
             assert.deepEqual(await page.evaluate(() => window.calls), ['review', 'decide']);
-        } else if (scenario === 'last-poll') {
+        } else if (scenario === 'hidden-submit') {
+            await page.goto(base + 'login');
+            const password = page.locator('input[name=password]');
+            await password.fill('synthetic');
+            await page.locator('#sign_in_submit').click();
+            await page.waitForFunction(() => !!window.release);
+            await visibility(true);
+            await visibility(false);
+            await page.evaluate(() => window.release());
+            await page.getByText(/Sign-in paused/).waitFor();
+            assert.equal(submitted, 0);
+            assert.equal(await password.inputValue(), '');
+            assert(await page.locator('#sign_in_submit').isEnabled());
+        } else if (scenario === 'switch-request') {
+            await page.goto(base + 'device/sign-in');
+            await page.locator('#qr').waitFor();
+            await visibility(true);
+            assert(await page.locator('#qr').isHidden());
+            await visibility(false);
+            await page.waitForFunction(() => !!window.release);
+            assert(await page.locator('#match').isHidden());
+            await page.evaluate(() => window.release());
+            await page.getByText('Code expired or replaced').waitFor();
+            assert.deepEqual(await page.evaluate(() => window.calls), ['start', 'poll']);
+        } else if (scenario === 'last-poll' || scenario === 'hidden-expiry') {
             await page.goto(base + 'device/sign-in');
             await page.getByText('Checking result…').waitFor();
             assert(await page.locator('#scan').isHidden());
-            await page.evaluate(() => window.release(202));
+            if (scenario === 'hidden-expiry') {
+                await visibility(true);
+                await page.evaluate(() => window.release(503));
+                await visibility(false);
+            } else {
+                await page.evaluate(() => window.release(202));
+            }
             await page.getByText('Code expired or replaced').waitFor();
             assert(await page.locator('#again').isVisible());
             assert.deepEqual(await page.evaluate(() => window.calls), ['start', 'poll']);
         } else if (scenario === 'return-review') {
             await page.goto(base + 'device/approve#' + 'A'.repeat(26));
             await page.locator('#approve').waitFor();
-            const visibility = hidden => page.evaluate(hidden => {
-                Object.defineProperty(document, 'hidden', {configurable:true, value:hidden});
-                document.dispatchEvent(new Event('visibilitychange'));
-            }, hidden);
             await visibility(true);
             assert(await page.locator('#approve').isHidden());
             assert.equal(await page.locator('#code').textContent(), '');
@@ -206,7 +245,7 @@ async function check(browser, scenario) {
         const browser = await engine.launch(options);
         try {
             const cases = ['old-tv', 'stalled-body', 'resume', 'rescan', 'return-review',
-                'finishing', 'last-poll', 'offline-retry', 'image-error', 'no-script'];
+                'switch-request', 'hidden-submit', 'hidden-expiry', 'finishing', 'last-poll', 'offline-retry', 'image-error', 'no-script'];
             await Promise.all(cases.map(mode => check(browser, mode)));
         } finally {
             await browser.close();
