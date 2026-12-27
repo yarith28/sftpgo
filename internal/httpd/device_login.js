@@ -3,7 +3,7 @@
     var phone = /\/approve$/.test(location.pathname);
     var id = '', revision = 0, suspended = false;
     var $ = function (name) { return document.getElementById(name); };
-    var deadline, timer, pollTimer, active = true, deciding = false, csrf, code;
+    var deadline, timer, pollTimer, active = true, deciding = false, polling = false, csrf, code;
     var instructions = 'Scan with a phone already signed in. Compare both numbers before approving.';
     // Scan links can open in the same tab. Drop the old controls immediately
     // and never let its delayed review or decision update the next request.
@@ -98,14 +98,17 @@
     function redirected(r) {
         return r.type === 'opaqueredirect' || r.redirected || r.status === 302;
     }
-    function stop() {
-        active = false;
+    function clearMatch() {
         clearInterval(timer);
         clearTimeout(pollTimer);
         csrf = code = '';
         ['scan','match','approve','reject','device','scope'].forEach(function (key) { $(key).hidden = true; });
         $('qr').removeAttribute('src');
         $('code').textContent = $('device').textContent = '';
+    }
+    function stop() {
+        active = false;
+        clearMatch();
     }
     function cancel() {
         if (!phone && active && id) {
@@ -153,7 +156,17 @@
         $('match').hidden = false;
         function tick() {
             var left = Math.ceil((deadline - Date.now()) / 1000);
-            if (left <= 0) return expired();
+            if (left <= 0) {
+                // The server may already have accepted a tap or issued the TV
+                // session. Hide the code at zero, but let that one bounded
+                // request finish. No new decision or poll starts after zero.
+                if (!deciding && !polling) return expired();
+                clearMatch();
+                $('panel').className = '';
+                $('title').textContent = 'Checking result…';
+                $('message').textContent = 'Waiting for the server to confirm. Keep this screen open.';
+                return;
+            }
             $('clock').textContent = 'Expires in ' + Math.floor(left / 60) + ':' + ('0' + (left % 60)).slice(-2);
         }
         timer = setInterval(tick, 500);
@@ -165,16 +178,22 @@
         location.replace('../files');
     }
     function reconnect() {
+        polling = false;
         if (!active) return;
+        if (Date.now() >= deadline) return expired();
         $('message').textContent = 'Reconnecting… Keep this screen open.';
         pollTimer = setTimeout(poll, 3000);
     }
     function poll() {
-        if (!active) return;
+        if (!active || polling) return;
+        if (Date.now() >= deadline) return expired();
+        polling = true;
         post('poll', {id:id}).then(function (r) {
+            polling = false;
             if (!active) return;
             if (r.status === 204 || r.status === 409) return openFiles();
             if (r.status === 202) {
+                if (Date.now() >= deadline) return expired();
                 $('message').textContent = instructions;
                 pollTimer = setTimeout(poll, 2000);
             } else if (r.status >= 500 || r.status === 429) reconnect();
@@ -205,7 +224,7 @@
             $('scan').hidden = $('back').hidden = false;
             $('back').onclick = cancel;
             match(info);
-            pollTimer = setTimeout(poll, 1500);
+            if (active) pollTimer = setTimeout(poll, 1500);
         }).catch(failed);
     }
     function needLogin() {

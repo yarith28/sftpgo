@@ -18,6 +18,7 @@ A scan by itself grants no access. The reference expires after two minutes. If t
 - Switching away from a pending approval hides the number and buttons. When you return, the phone checks the request again. If the TV canceled or replaced it, scan the current code. Returning never sends an approval.
 - The phone displays the same six digits as the new browser. Confirm them visually and tap once. The number helps you identify the screen. The server cannot tell whether you actually compared it.
 - Refreshing the new browser with its current cookie replaces the previous request, even if it was approved but still waiting to be claimed. Leaving the page sends a best-effort cancellation. If the network is down, the two-minute expiry still applies.
+- At zero the code and approval buttons disappear. If a reply is already on its way, **Checking result** waits for that one response within the original ten-second request timeout. The server still enforces the two-minute deadline. A pending result cannot start another poll after expiry.
 - If the QR or approval screen stalls for ten seconds, use **Get a new code** on the new browser or **Check request again** on the phone. A delayed response cannot overwrite a newer review. The countdown includes the time spent waiting for the response.
 - The new browser retries a lost poll. On the phone, **Check request again** asks for the current state. It never resends a decision. If a tap was interrupted, look at the other screen first. An ended request can mean it was already claimed.
 - A signed-in browser opens its existing account. Sign out first to switch accounts. Signing out on the phone before redemption invalidates the outstanding approval. The TV reports **Sign-in not completed** in that case. Only a deliberate rejection shows **Sign-in declined**. Once the new browser has its own session, sign out there separately.
@@ -48,7 +49,7 @@ cd internal/httpd
 go test -run '^Test(Device|LoginTabs)' $(go list -f '{{join .GoFiles " "}}') device_login_test.go login_tabs_test.go
 ```
 
-Run `node video-streaming/check-signin.cjs` from the repository root with Playwright, Chromium and WebKit installed. If using installed Chrome, set `CHROME_CHANNEL=chrome`. This test intercepts the browser requests locally. It tests stalled responses, a login check that finishes after sleep, a missing QR script, TV navigation, returning to a canceled request and two successive scans with late replies.
+Run `node video-streaming/check-signin.cjs` from the repository root with Playwright, Chromium and WebKit installed. If using installed Chrome, set `CHROME_CHANNEL=chrome`. This test intercepts the browser requests locally. It tests stalled responses, a login check that finishes after sleep, a missing QR script, TV navigation, returning to a canceled request, replies crossing the countdown deadline and two successive scans with late replies.
 
 Check a successful scan, declining a request, reuse of the same phone tab, expiration, cancellation and a second attempt to claim the same request. Confirm that another browser cannot claim the QR, an unsigned visitor cannot decide, and signing out on one browser leaves the other signed in. Verify ordinary login with the feature disabled. Keep a matching executable and template pair for rollback.
 

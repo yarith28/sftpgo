@@ -55,6 +55,19 @@ async function check(browser, scenario) {
             }
             if (mode === 'old-tv') return new Promise(() => {});
             const info = {seconds:120, code:'123456', csrf:'example', device:'TV', account:'demo', ip:'example'};
+            if (mode === 'finishing' || mode === 'last-poll') {
+                if (action === 'review' || action === 'start') {
+                    return {ok:true, status:200, json:async () => ({
+                        ...info, id:'example', seconds:6, qr:'data:image/png;base64,'
+                    })};
+                }
+                // Cross the displayed deadline with just this reply pending.
+                // Stay inside the separate ten-second network timeout.
+                return new Promise(resolve => {
+                    window.release = status => resolve({ok:status < 300, status});
+                    offset = 6500;
+                });
+            }
             if (mode === 'return-review') {
                 if (window.calls.length > 1) return {ok:false, status:410};
                 return {ok:true, status:200, json:async () => info};
@@ -79,6 +92,23 @@ async function check(browser, scenario) {
             await page.goto(base + 'device/sign-in');
             await page.getByText('Use password instead').click();
             await page.waitForURL(base + 'login');
+        } else if (scenario === 'finishing') {
+            await page.goto(base + 'device/approve#' + 'A'.repeat(26));
+            await page.locator('#approve').click();
+            await page.getByText('Checking result…').waitFor();
+            assert(await page.locator('#approve').isHidden());
+            assert.equal(await page.locator('#code').textContent(), '');
+            await page.evaluate(() => window.release(204));
+            await page.getByText('Sign-in approved').waitFor();
+            assert.deepEqual(await page.evaluate(() => window.calls), ['review', 'decide']);
+        } else if (scenario === 'last-poll') {
+            await page.goto(base + 'device/sign-in');
+            await page.getByText('Checking result…').waitFor();
+            assert(await page.locator('#scan').isHidden());
+            await page.evaluate(() => window.release(202));
+            await page.getByText('Code expired or replaced').waitFor();
+            assert(await page.locator('#again').isVisible());
+            assert.deepEqual(await page.evaluate(() => window.calls), ['start', 'poll']);
         } else if (scenario === 'return-review') {
             await page.goto(base + 'device/approve#' + 'A'.repeat(26));
             await page.locator('#approve').waitFor();
@@ -149,7 +179,9 @@ async function check(browser, scenario) {
         const options = engine === chromium && process.env.CHROME_CHANNEL ? {channel:process.env.CHROME_CHANNEL} : {};
         const browser = await engine.launch(options);
         try {
-            await Promise.all(['old-tv', 'stalled-body', 'resume', 'rescan', 'return-review', 'no-script'].map(mode => check(browser, mode)));
+            const cases = ['old-tv', 'stalled-body', 'resume', 'rescan', 'return-review',
+                'finishing', 'last-poll', 'no-script'];
+            await Promise.all(cases.map(mode => check(browser, mode)));
         } finally {
             await browser.close();
         }
