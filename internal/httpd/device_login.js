@@ -1,7 +1,7 @@
 (function () {
     'use strict';
     var phone = /\/approve$/.test(location.pathname);
-    var id = '', revision = 0;
+    var id = '', revision = 0, suspended = false;
     var $ = function (name) { return document.getElementById(name); };
     var deadline, timer, pollTimer, active = true, deciding = false, csrf, code;
     var instructions = 'Scan with a phone already signed in. Compare both numbers before approving.';
@@ -9,14 +9,31 @@
     // and never let its delayed review or decision update the next request.
     function scan() {
         revision++;
+        suspended = false;
         stop();
         id = location.hash.slice(1);
         if (location.hash) history.replaceState(null, '', location.pathname);
         if (window.fetch) review();
         else finish('Browser update needed', 'Use a browser that supports device sign-in.');
     }
+    function suspendReview() {
+        revision++;
+        suspended = true;
+        stop();
+        $('title').textContent = 'Checking request…';
+        $('message').textContent = 'Wait for the matching number.';
+    }
     if (phone) {
         window.addEventListener('hashchange', scan);
+        document.addEventListener('visibilitychange', function () {
+            // The TV may replace or cancel a code while the phone is away.
+            // Never resend a decision or revive a completed approval.
+            if (document.hidden) {
+                if (active && !deciding) suspendReview();
+            } else if (suspended) {
+                review();
+            }
+        });
     } else {
         // TV browsers do not all translate directional keys into Tab.
         // Keep Enter native and never select an approval on the phone.
@@ -98,6 +115,7 @@
     }
     window.addEventListener('pagehide', function () {
         revision++;
+        suspended = false;
         cancel();
         stop();
     });
@@ -161,8 +179,13 @@
                 pollTimer = setTimeout(poll, 2000);
             } else if (r.status >= 500 || r.status === 429) reconnect();
             else if (r.status === 410) expired();
-            else if (r.status === 403) finish('Sign-in declined', 'This request has ended.', true);
-            else failed();
+            else if (r.status === 403) {
+                if (r.headers.get('X-Device-Decision') === 'declined') {
+                    finish('Sign-in declined', 'This request has ended.', true);
+                } else {
+                    finish('Sign-in not completed', 'Check that the phone is still signed in, then try a new code.', true);
+                }
+            } else failed();
         }).catch(reconnect);
     }
     function display() {
@@ -191,7 +214,7 @@
         $('back').textContent = 'Sign in';
     }
     function decide(decision) {
-        if (!active || deciding || location.hash) return;
+        if (!active || deciding || location.hash || document.hidden) return;
         var request = revision;
         if (Date.now() >= deadline) return expired();
         deciding = true;
@@ -207,6 +230,8 @@
         }).catch(function () { if (active && request === revision) failed(); });
     }
     function review() {
+        suspended = false;
+        if (document.hidden) return suspendReview();
         if (!/^[A-Z2-7]{20,64}$/.test(id)) return expired();
         var request = ++revision;
         active = true;

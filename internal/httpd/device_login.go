@@ -414,6 +414,11 @@ func (s *httpdServer) pollDevice(w http.ResponseWriter, r *http.Request) {
 	// The cookie expires on its own in two minutes. A late reply to cancel
 	// or poll must not delete a replacement code's cookie in another tab.
 	if status != http.StatusOK {
+		// Only an explicit decline has this result from take. A later
+		// account check can also return 403 without a user decision.
+		if status == http.StatusForbidden {
+			w.Header().Set("X-Device-Decision", "declined")
+		}
 		w.WriteHeader(status)
 		return
 	}

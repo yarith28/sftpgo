@@ -55,6 +55,10 @@ async function check(browser, scenario) {
             }
             if (mode === 'old-tv') return new Promise(() => {});
             const info = {seconds:120, code:'123456', csrf:'example', device:'TV', account:'demo', ip:'example'};
+            if (mode === 'return-review') {
+                if (window.calls.length > 1) return {ok:false, status:410};
+                return {ok:true, status:200, json:async () => info};
+            }
             if (mode === 'rescan' && action === 'decide') {
                 return new Promise(resolve => {
                     window.finishDecision = () => resolve({ok:true, status:204});
@@ -75,6 +79,20 @@ async function check(browser, scenario) {
             await page.goto(base + 'device/sign-in');
             await page.getByText('Use password instead').click();
             await page.waitForURL(base + 'login');
+        } else if (scenario === 'return-review') {
+            await page.goto(base + 'device/approve#' + 'A'.repeat(26));
+            await page.locator('#approve').waitFor();
+            const visibility = hidden => page.evaluate(hidden => {
+                Object.defineProperty(document, 'hidden', {configurable:true, value:hidden});
+                document.dispatchEvent(new Event('visibilitychange'));
+            }, hidden);
+            await visibility(true);
+            assert(await page.locator('#approve').isHidden());
+            assert.equal(await page.locator('#code').textContent(), '');
+            await visibility(false);
+            await page.getByText('Request ended').waitFor();
+            assert(await page.locator('#approve').isHidden());
+            assert.deepEqual(await page.evaluate(() => window.calls), ['review', 'review']);
         } else if (scenario === 'rescan') {
             await page.goto(base + 'device/approve#' + 'A'.repeat(26));
             await page.waitForFunction(() => !!window.release);
@@ -131,7 +149,7 @@ async function check(browser, scenario) {
         const options = engine === chromium && process.env.CHROME_CHANNEL ? {channel:process.env.CHROME_CHANNEL} : {};
         const browser = await engine.launch(options);
         try {
-            await Promise.all(['old-tv', 'stalled-body', 'resume', 'rescan', 'no-script'].map(mode => check(browser, mode)));
+            await Promise.all(['old-tv', 'stalled-body', 'resume', 'rescan', 'return-review', 'no-script'].map(mode => check(browser, mode)));
         } finally {
             await browser.close();
         }
