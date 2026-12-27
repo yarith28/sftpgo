@@ -61,6 +61,15 @@ async function check(browser, scenario) {
             }
             if (mode === 'old-tv') return new Promise(() => {});
             const info = {seconds:120, code:'123456', csrf:'example', device:'TV', account:'demo', ip:'example'};
+            if (mode === 'reconnect') {
+                if (action === 'start') return {ok:true, status:200, json:async () => ({...info, id:'example', qr:png})};
+                if (window.calls.length === 2) return {ok:false, status:503};
+                return new Promise(resolve => { window.release = () => resolve({ok:true, status:202}); });
+            }
+            if (mode === 'sending-approve' || mode === 'sending-reject') {
+                if (action === 'review') return {ok:true, status:200, json:async () => info};
+                return new Promise(resolve => { window.release = () => resolve({ok:true, status:204}); });
+            }
             if (mode === 'switch-request') {
                 if (action === 'start') return {ok:true, status:200, json:async () => ({...info, id:'example', qr:png})};
                 return new Promise(resolve => { window.release = () => resolve({ok:false, status:410}); });
@@ -153,6 +162,32 @@ async function check(browser, scenario) {
             assert.equal(submitted, 0);
             assert.equal(await password.inputValue(), '');
             assert(await page.locator('#sign_in_submit').isEnabled());
+        } else if (scenario === 'reconnect') {
+            await page.goto(base + 'device/sign-in');
+            await page.locator('#qr').waitFor();
+            const original = await page.locator('#code').innerText();
+            await page.getByText(/Reconnecting/).waitFor();
+            assert(await page.locator('#scan').isHidden());
+            await page.waitForFunction(() => !!window.release);
+            assert(await page.locator('#match').isHidden());
+            await page.evaluate(() => window.release());
+            await page.locator('#qr').waitFor();
+            assert.equal(await page.locator('#code').innerText(), original);
+            assert.deepEqual(await page.evaluate(() => window.calls), ['start', 'poll', 'poll']);
+        } else if (scenario === 'sending-approve' || scenario === 'sending-reject') {
+            const approve = scenario === 'sending-approve';
+            await page.goto(base + 'device/approve#' + 'A'.repeat(26));
+            await page.locator(approve ? '#approve' : '#reject').click();
+            await page.getByText(approve ? 'Sending approval…' : 'Sending decline…').waitFor();
+            assert.equal(await page.locator('#device').textContent(), '');
+            assert.equal(await page.locator('#code').textContent(), '');
+            await visibility(true);
+            await visibility(false);
+            assert(await page.locator('#approve').isHidden());
+            assert(await page.locator('#reject').isHidden());
+            await page.evaluate(() => window.release());
+            await page.getByText(approve ? 'Sign-in approved' : 'Request declined').waitFor();
+            assert.deepEqual(await page.evaluate(() => window.calls), ['review', 'decide']);
         } else if (scenario === 'switch-request') {
             await page.goto(base + 'device/sign-in');
             await page.locator('#qr').waitFor();
@@ -245,7 +280,8 @@ async function check(browser, scenario) {
         const browser = await engine.launch(options);
         try {
             const cases = ['old-tv', 'stalled-body', 'resume', 'rescan', 'return-review',
-                'switch-request', 'hidden-submit', 'hidden-expiry', 'finishing', 'last-poll', 'offline-retry', 'image-error', 'no-script'];
+                'reconnect', 'sending-approve', 'sending-reject', 'switch-request',
+                'hidden-submit', 'hidden-expiry', 'finishing', 'last-poll', 'offline-retry', 'image-error', 'no-script'];
             await Promise.all(cases.map(mode => check(browser, mode)));
         } finally {
             await browser.close();

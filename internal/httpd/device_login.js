@@ -114,15 +114,19 @@
     function redirected(r) {
         return r.type === 'opaqueredirect' || r.redirected || r.status === 302;
     }
+    function hideDetails() {
+        ['match','approve','reject','device','scope'].forEach(function (key) { $(key).hidden = true; });
+        $('code').textContent = $('device').textContent = '';
+    }
     function clearMatch() {
         clearInterval(timer);
         clearTimeout(pollTimer);
         clearTimeout(imageTimer);
         $('qr').onload = $('qr').onerror = null;
         csrf = code = '';
-        ['scan','match','approve','reject','device','scope'].forEach(function (key) { $(key).hidden = true; });
+        hideDetails();
+        $('scan').hidden = true;
         $('qr').removeAttribute('src');
-        $('code').textContent = $('device').textContent = '';
     }
     function stop() {
         active = false;
@@ -217,6 +221,9 @@
         // Finish even while hidden so returning always offers a retry.
         if (Date.now() >= deadline) return expired();
         if (document.hidden) return;
+        // Another tab may have replaced the code during a network outage.
+        // Preserve the original expiry and reveal it only after a fresh 202.
+        hideRequest();
         $('message').textContent = 'Reconnecting… Keep this screen open.';
         pollTimer = setTimeout(poll, 3000);
     }
@@ -300,11 +307,16 @@
         $('back').textContent = 'Sign in';
     }
     function decide(decision) {
-        if (!active || deciding || location.hash || document.hidden) return;
+        if (!active || deciding || !code || !csrf || location.hash || document.hidden) return;
         var request = revision;
         if (Date.now() >= deadline) return expired();
         deciding = true;
         $('approve').disabled = $('reject').disabled = true;
+        // Remove account details immediately, including if the phone goes
+        // into the background while this one decision is still in flight.
+        hideDetails();
+        $('title').textContent = decision === 'approve' ? 'Sending approval…' : 'Sending decline…';
+        $('message').textContent = 'Waiting for confirmation. Keep this screen open.';
         post('decide', {id:id, code:code, decision:decision}).then(function (r) {
             if (!active || request !== revision) return;
             if (redirected(r) || r.status === 401) return needLogin();
