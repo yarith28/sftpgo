@@ -2,7 +2,7 @@
 
 Click a video filename and choose **Play**, **Download original**, or **Cancel**. The Play button in the row goes straight to the player. A folder named `Videos.mp4` still opens normally.
 
-The viewer uses the existing SFTPGo sign-in. A Python helper requests permitted byte ranges from SFTPGo and uses FFmpeg to generate four-second HLS segments. It requires no filesystem access to the shared video library. Native HLS or a local hls.js build handles playback. Quality starts on Auto. The helper uses H.264 with VideoToolbox and AAC stereo when audio exists. It supports the default audio track and does not offer subtitle or alternate audio selection.
+The viewer uses the existing SFTPGo sign-in. A Python helper requests permitted byte ranges from SFTPGo and uses FFmpeg to generate four-second HLS segments. It requires no filesystem access to the shared video library. Native HLS or a local hls.js build handles playback. Each new video starts on Auto. You can change quality while paused and stay at the same position. Retry keeps the position and selected resolution when available. Closing the player discards that state. The helper uses H.264 with VideoToolbox and AAC stereo when audio exists. It supports the default audio track and does not offer subtitle or alternate audio selection.
 
 For 4K playback, an idle helper can prepare the next four-second segment while the browser downloads the current one. It checks file access again, shares work with a matching request and never starts a second prefetch from the first. Switching quality or seeking can leave one unused conversion in progress. Resolutions up to 2560 × 1440 stay on demand.
 
@@ -29,9 +29,10 @@ Use Python 3.9 or newer, macOS with FFmpeg and FFprobe supporting VideoToolbox, 
 umask 077
 python3 -I video-streaming/sample.py "$package" "$stage/candidate" "$media_bin" > "$stage/sample.json"
 node video-streaming/check.cjs "$stage/sample.json" chromium webkit
+node video-streaming/check-retry.cjs
 ```
 
-The first command uses temporary accounts, a fresh SQLite database, a generated nine-second clip and loopback ports 19080–19082. It checks sign-in, Range reads via the helper, playlists, multiple qualities, actual segment generation and rejection of anonymous stream requests. It also checks packet timing and decodes a continuous tone across the four- and eight-second joins to catch short audio gaps. The second replays the test fixture on loopback in Chrome and a phone-sized WebKit window. It checks click and tap, keyboard cancellation, playback progress without an original-file request, explicit download, sorting, direct Play and folder navigation. Keep the generated fixture out of Git.
+The first command uses temporary accounts, a fresh SQLite database, a generated nine-second clip and loopback ports 19080–19082. It checks sign-in, Range reads via the helper, playlists, multiple qualities, actual segment generation and rejection of anonymous stream requests. It also checks packet timing and decodes a continuous tone across the four- and eight-second joins to catch short audio gaps. The second replays the test fixture on loopback in Chrome and a phone-sized WebKit window. It checks click and tap, keyboard cancellation, playback progress without an original-file request, explicit download, sorting, direct Play, two rapid quality changes while paused, resuming playback and folder navigation. The retry check simulates a stream failure, an unsuccessful restart and a reordered quality list in both playback modes. Keep the generated fixture out of Git.
 
 ## Integrate with a private installation
 

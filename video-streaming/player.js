@@ -46,7 +46,7 @@
     choice.showModal();
   }, true);
 
-  let current, pending, engine, script, active = 0, measured = '', resumeAt = 0;
+  let current, pending, engine, script, active = 0, measured = '';
   function write(s) { note.textContent = s; }
   function release() {
     active++;
@@ -66,7 +66,6 @@
     toolbar.hidden = true;
     quality.onchange = null;
     quality.replaceChildren();
-    resumeAt = 0;
     write('');
   }
   function library() {
@@ -82,6 +81,7 @@
   }
   function failure(msg) {
     if (!current) return;
+    current.failedAt = video.currentTime;
     retry.hidden = false;
     write(msg);
   }
@@ -90,24 +90,43 @@
     const r = v.videoWidth ? v.videoWidth+' × '+v.videoHeight : measured;
     write((quality.value==='auto'?'Auto':'Selected')+(r?' · '+r:''));
   }
-  function playFrom(t,seq) {
-    if (seq!==active) return;
+  // Loading a new playlist resets currentTime and paused immediately.
+  // Keep the intended position until the replacement has metadata.
+  function playbackState(file) {
+    return file.target || { at: video.currentTime, paused: video.paused && !video.ended };
+  }
+  function playFrom(target, seq) {
+    if (seq !== active) return;
+    const { at, paused } = target;
     video.onloadedmetadata = () => {
-      if (t>0 && t<video.duration && Math.abs(video.currentTime-t)>1) video.currentTime=t;
+      if (seq !== active || current.target !== target) return;
+      current.target = null;
+      video.onloadedmetadata = null;
+      if (at > 0 && at < video.duration && Math.abs(video.currentTime - at) > 0.25)
+        video.currentTime = at;
+      if (paused && retry.hidden) playing();
     };
+    if (paused) return;
     video.play().catch(err => {
-      if (seq===active && err.name==='NotAllowedError') write('Tap play to begin');
+      if (seq === active && err.name === 'NotAllowedError') write('Tap play to begin');
     });
   }
-  function nativeStart(url,t,seq) {
-    video.onerror = () => {if(seq===active) failure('Playback stopped. Retry or open the original.');};
-    video.src=url;
+  function nativeStart(url, state, seq) {
+    const target = { ...state };
+    current.target = target;
+    retry.hidden = true;
+    write('Connecting…');
+    video.onerror = () => {
+      if (seq === active && video.error) failure('Playback stopped. Retry or open the original.');
+    };
+    video.src = url;
     video.load();
-    playFrom(t,seq);
+    playFrom(target, seq);
   }
-  async function adapt(file,from) {
+  async function adapt(file, from, paused = false) {
     release();
-    current=file;
+    current = file;
+    file.target = { at: from, paused };
     const seq=active;
     toolbar.hidden=false;
     retry.hidden=true;
@@ -128,26 +147,29 @@
       const folder=base+meta.id+'/';
       const master=folder+'master.m3u8';
       meta.tiers.forEach(([w,h,k],i)=>quality.add(new Option(w+' × '+h+' · '+Number((k/1000).toFixed(2))+' Mbps',String(i))));
+      const chosen = meta.tiers.findIndex(([w, h]) => w === file.tier?.[0] && h === file.tier?.[1]);
+      if (chosen >= 0) quality.value = String(chosen);
+      else file.tier = null;
+      const source = () =>
+        quality.value === 'auto' ? master : folder + quality.value + '/index.m3u8';
       video.onplaying=()=>{if(seq===active){retry.hidden=true; playing();}};
-      video.onwaiting=()=>{if(seq===active && retry.hidden)write('Buffering…');};
+      video.onwaiting=()=>{if(seq === active && retry.hidden && !video.paused) write('Buffering…');};
       video.onresize=()=>{if(seq===active && retry.hidden && video.videoWidth && video.readyState>=2) playing();};
-      quality.disabled=false;
       write('Connecting…');
-      const native=!!video.canPlayType('application/vnd.apple.mpegurl');
-      if(native && /iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
-        quality.onchange=()=>{
-          if (seq!==active)return;
-          const at=video.currentTime || 0;
-          nativeStart(quality.value==='auto'?master:folder+quality.value+'/index.m3u8',at,seq);
+      const native = !!video.canPlayType('application/vnd.apple.mpegurl');
+      const preferNative = native && /iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent);
+      const H = preferNative ? null : await library().catch(() => null);
+      if (seq !== active) return;
+      if (!H || !H.isSupported()) {
+        if (!native) return failure('This browser cannot play adaptive video.');
+        quality.disabled = false;
+        quality.onchange = () => {
+          if (seq !== active) return;
+          file.tier = meta.tiers[quality.value];
+          const state = playbackState(file);
+          nativeStart(source(), state, seq);
         };
-        nativeStart(master,from,seq);
-        return;
-      }
-      const H=await library();
-      if(seq!==active)return;
-      if(!H || !H.isSupported()){
-        if(native){quality.disabled=true;nativeStart(master,from,seq);}
-        else failure('This browser cannot play adaptive video.');
+        nativeStart(source(), file.target, seq);
         return;
       }
       const h=new H({startPosition:from||-1,startLevel:Math.min(2,meta.tiers.length-1),
@@ -157,7 +179,12 @@
       engine=h;
       let ceiling=meta.tiers.length-1, fast=0, recovered=false;
       const ev=H.Events;
-      h.on(ev.MANIFEST_PARSED,()=>playFrom(from,seq));
+      h.on(ev.MANIFEST_PARSED, () => {
+        if (seq !== active || !file.target) return;
+        quality.disabled = false;
+        if (quality.value !== 'auto') quality.onchange();
+        playFrom(file.target, seq);
+      });
       h.on(ev.LEVEL_SWITCHED,(_,data)=>{
         if(seq!==active)return;
         const item=h.levels[data.level];
@@ -180,6 +207,7 @@
       });
       quality.onchange=()=>{
         if(seq!==active)return;
+        file.tier = meta.tiers[quality.value];
         const useAuto=quality.value==='auto';
         h.capLevelToPlayerSize=useAuto;
         if(useAuto){h.currentLevel=-1;return;}
@@ -190,14 +218,17 @@
       h.on(ev.ERROR,(_,data)=>{
         if(seq!==active||!data.fatal)return;
         if(!recovered&&data.type===H.ErrorTypes.MEDIA_ERROR){recovered=true;h.recoverMediaError();return;}
-        resumeAt=video.currentTime||0;
         failure('Playback stopped. Retry or open the original.');
       });
       h.attachMedia(video);
       h.loadSource(master);
     } catch(err) {if(seq===active && err.name!=='AbortError')failure('Unable to start playback. Try again.');}
   }
-  retry.onclick=()=>{if(current)adapt(current,video.currentTime||resumeAt);};
+  retry.onclick = () => {
+    if (!current) return;
+    const { at, paused } = current.target || { at: video.currentTime || current.failedAt || 0, paused: false };
+    adapt(current, at, paused);
+  };
   window.NASVideo={
     open(name,href){
       stop();

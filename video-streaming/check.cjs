@@ -214,7 +214,35 @@ async function check(engine) {
       .click();
     await page.locator("#modal_video_player").waitFor();
     await page.waitForFunction(
-      () => document.querySelector("#video_player").currentTime > 0.1,
+      () => document.querySelector("#video_player").currentTime > 1.5,
+    );
+    // Switching twice in a single turn leaves no time for the first
+    // replacement playlist to deliver metadata.
+    const position = await page.evaluate(() => {
+      const v = document.querySelector("#video_player");
+      const q = document.querySelector("#watch-quality");
+      v.pause();
+      const at = v.currentTime;
+      for (const value of ["0", "1"]) {
+        q.value = value;
+        q.dispatchEvent(new Event("change"));
+      }
+      return at;
+    });
+    await page.waitForFunction(() => {
+      const v = document.querySelector("#video_player");
+      return v.readyState >= 2 && !v.seeking;
+    });
+    const state = await page.locator("#video_player").evaluate((v) => ({
+      paused: v.paused, at: v.currentTime,
+    }));
+    console.log(engine, "quality change while paused", position, state);
+    assert(state.paused, "quality change resumed a paused video");
+    assert(Math.abs(position - state.at) < 0.4, "quality change lost the playhead");
+    await page.locator("#video_player").evaluate((v) => v.play());
+    await page.waitForFunction(
+      (at) => document.querySelector("#video_player").currentTime > at + 0.5,
+      position,
     );
     assert.equal(stats.paths[1], "/Another.mp4");
     assert.equal(stats.raw, 1);
