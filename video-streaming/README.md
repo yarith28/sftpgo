@@ -4,6 +4,8 @@ Click a video filename and choose **Play**, **Download original**, or **Cancel**
 
 The viewer uses the existing SFTPGo sign-in. A Python helper requests permitted byte ranges from SFTPGo and uses FFmpeg to generate four-second HLS segments. It requires no filesystem access to the shared video library. Native HLS or a local hls.js build handles playback. Quality starts on Auto. The helper uses H.264 with VideoToolbox and AAC stereo when audio exists. It supports the default audio track and does not offer subtitle or alternate audio selection.
 
+For 4K playback, an idle helper can prepare the next four-second segment while the browser downloads the current one. It checks file access again, shares work with a matching request and never starts a second prefetch from the first. Switching quality or seeking can leave one unused conversion in progress. Resolutions up to 2560 × 1440 stay on demand.
+
 This is an independent extension for [SFTPGo](https://github.com/drakkan/sftpgo) by Nicola Murino and contributors. Keep the upstream credits, source link, [license](../LICENSE) and [notice](../NOTICE) in place. These additions are separate from the upstream WebClient templates. The preparation step uses the templates from the release being installed.
 
 ## Prepare an update
@@ -12,6 +14,7 @@ Keep the current working package, configuration and helper available for rollbac
 
 ```sh
 python3 video-streaming/test_prepare.py -v
+python3 video-streaming/test_prefetch.py -v
 stage=$(mktemp -d)
 python3 video-streaming/prepare.py "$package/share/sftpgo/templates" "$stage/candidate"
 ```

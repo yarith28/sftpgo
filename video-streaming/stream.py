@@ -450,24 +450,39 @@ def render(key, m, q, n):
         raise ValueError("Cannot convert")
 
 
-def cached(k, fn):
-    owner = False
+def cached(k, fn, *, ahead=False):
     with GUARD:
         now = time.monotonic()
         for ck in [ck for ck, (ts, b) in MEM.items() if now - ts > 120]:
             MEM.pop(ck, None)
         if k in MEM:
-            ts, b = MEM[k]
             MEM.move_to_end(k)
-            return b
+            return MEM[k][1]
+        # No speculative queue. Reserve the same future a real request would
+        # use, so a request that arrives during prefetch joins the running job.
+        if ahead and JOBS:
+            return
         task = JOBS.get(k)
-        if task is None:
+        owner = task is None
+        if owner:
             task = JOBS[k] = Future()
-            owner = True
-    if not owner:
-        return task.result(timeout=45)
+        if ahead:
+            try:
+                threading.Thread(
+                    target=fill_cache, args=(k, fn, task, True), daemon=True
+                ).start()
+            except RuntimeError:
+                JOBS.pop(k, None)
+            return
+
+    if owner:
+        fill_cache(k, fn, task, False)
+    return task.result(timeout=45)
+
+
+def fill_cache(k, fn, task, ahead):
     try:
-        if not WORK.acquire(timeout=12):
+        if not WORK.acquire(timeout=0 if ahead else 12):
             raise TimeoutError()
         try:
             b = fn()
@@ -479,14 +494,56 @@ def cached(k, fn):
                 sum(len(x[1]) for x in MEM.values()) > 128 * 1024**2 or len(MEM) > 100
             ):
                 MEM.popitem(last=False)
-        task.set_result(b)
-        return b
+            JOBS.pop(k, None)
+            task.set_result(b)
     except Exception as exc:
-        task.set_exception(exc)
-        raise
-    finally:
         with GUARD:
             JOBS.pop(k, None)
+            if ahead:
+                task.set_result(None)
+            else:
+                task.set_exception(exc)
+
+
+def segment(sid, session, key, q, n, method):
+    ident = session["file"]
+    m = session["info"]
+    position = (q, n)
+    if method == "GET":
+        with GUARD:
+            session["latest"] = position
+
+    cache_key = ("ts", ident, q, n)
+    data = cached(cache_key, lambda: render(key, m, q, n))
+    if data is None:
+        # A speculative job failed while this request was waiting. Check
+        # access again before retrying once through the normal render path.
+        if identity(key) != ident:
+            raise Denied()
+        data = cached(cache_key, lambda: render(key, m, q, n))
+        if data is None:
+            raise TimeoutError()
+    w, h, _ = m["tiers"][q]
+    if method != "GET" or w * h <= 2560 * 1440 or length(m, n + 1) <= 0:
+        return data
+
+    def prepare():
+        if identity(key) != ident:
+            raise Denied()
+        with GUARD:
+            # The viewer may have sought elsewhere or switched quality while
+            # checking access. An actual request for n+1 can still use this job.
+            if SESSIONS.get(sid) is not session or session["latest"] not in (
+                position,
+                (q, n + 1),
+            ):
+                raise Denied()
+        return render(key, m, q, n + 1)
+
+    with GUARD:
+        if SESSIONS.get(sid) is session and session["latest"] == position:
+            cached(("ts", ident, q, n + 1), prepare, ahead=True)
+    return data
 
 
 def playlist(m, level=None):
@@ -600,7 +657,7 @@ class Stream(Quiet):
         n = int(match[5])
         if length(m, n) <= 0:
             raise Denied()
-        data = cached(("ts", ident, q, n), lambda: render(key, m, q, n))
+        data = segment(sid, s, key, q, n, self.command)
         return reply(data, mime="video/mp2t")
 
     def route(self):
