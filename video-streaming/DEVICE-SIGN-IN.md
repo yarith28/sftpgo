@@ -13,6 +13,8 @@ A scan by itself grants no access. The reference expires after two minutes. If t
 
 ## Refreshes and interruptions
 
+- On the TV, use the arrow keys to select **Get a new code** or **Use password instead**, then press Enter. The password link remains available if the QR script fails to load.
+- Scanning another code in the same phone tab clears the previous approval. A late response for an older scan cannot replace the displayed request. A decision you already sent may still finish on its original device.
 - The phone displays the same six digits as the new browser. Confirm them visually and tap once. The number helps you identify the screen. The server cannot tell whether you actually compared it.
 - Refreshing the new browser with its current cookie replaces the previous request, even if it was approved but still waiting to be claimed. Leaving the page sends a best-effort cancellation. If the network is down, the two-minute expiry still applies.
 - If the QR or approval screen stalls for ten seconds, use **Get a new code** on the new browser or **Check request again** on the phone. A delayed response cannot overwrite a newer review. The countdown includes the time spent waiting for the response.
@@ -45,7 +47,7 @@ cd internal/httpd
 go test -run '^Test(Device|LoginTabs)' $(go list -f '{{join .GoFiles " "}}') device_login_test.go login_tabs_test.go
 ```
 
-Run `node video-streaming/check-signin.cjs` from the repository root with Playwright, Chromium and WebKit installed. If using installed Chrome, set `CHROME_CHANNEL=chrome`. This test intercepts the browser requests locally. It simulates a stalled response body, a TV without request cancellation and a login check that finishes after sleep.
+Run `node video-streaming/check-signin.cjs` from the repository root with Playwright, Chromium and WebKit installed. If using installed Chrome, set `CHROME_CHANNEL=chrome`. This test intercepts the browser requests locally. It tests stalled responses, a login check that finishes after sleep, a missing QR script, TV navigation and two successive scans with late replies.
 
 Check a successful scan, declining a request, reuse of the same phone tab, expiration, cancellation and a second attempt to claim the same request. Confirm that another browser cannot claim the QR, an unsigned visitor cannot decide, and signing out on one browser leaves the other signed in. Verify ordinary login with the feature disabled. Keep a matching executable and template pair for rollback.
 

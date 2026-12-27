@@ -1,15 +1,36 @@
 (function () {
     'use strict';
     var phone = /\/approve$/.test(location.pathname);
-    var id = phone ? location.hash.slice(1) : '';
+    var id = '', revision = 0;
     var $ = function (name) { return document.getElementById(name); };
     var deadline, timer, pollTimer, active = true, deciding = false, csrf, code;
     var instructions = 'Scan with a phone already signed in. Compare both numbers before approving.';
-    if (phone) {
-        // Keep the request reference out of HTTP URLs, history and referrers.
+    // Scan links can open in the same tab. Drop the old controls immediately
+    // and never let its delayed review or decision update the next request.
+    function scan() {
+        revision++;
+        stop();
+        id = location.hash.slice(1);
         if (location.hash) history.replaceState(null, '', location.pathname);
-        window.addEventListener('hashchange', function () {
-            if (location.hash) location.reload();
+        if (window.fetch) review();
+        else finish('Browser update needed', 'Use a browser that supports device sign-in.');
+    }
+    if (phone) {
+        window.addEventListener('hashchange', scan);
+    } else {
+        // TV browsers do not all translate directional keys into Tab.
+        // Keep Enter native and never select an approval on the phone.
+        document.addEventListener('keydown', function (event) {
+            if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+            var next = event.key === 'ArrowDown' || event.key === 'ArrowRight';
+            if (!next && event.key !== 'ArrowUp' && event.key !== 'ArrowLeft') return;
+            var choices = [$('again'), $('back')].filter(function (el) { return !el.hidden && !el.disabled; });
+            if (!choices.length) return;
+            var index = choices.indexOf(document.activeElement);
+            if (index < 0) index = next ? 0 : choices.length - 1;
+            else index = Math.max(0, Math.min(choices.length - 1, index + (next ? 1 : -1)));
+            event.preventDefault();
+            choices[index].focus();
         });
     }
 
@@ -76,6 +97,7 @@
         }
     }
     window.addEventListener('pagehide', function () {
+        revision++;
         cancel();
         stop();
     });
@@ -169,36 +191,38 @@
         $('back').textContent = 'Sign in';
     }
     function decide(decision) {
-        if (!active || deciding) return;
+        if (!active || deciding || location.hash) return;
+        var request = revision;
         if (Date.now() >= deadline) return expired();
         deciding = true;
         $('approve').disabled = $('reject').disabled = true;
         post('decide', {id:id, code:code, decision:decision}).then(function (r) {
-            if (!active) return;
+            if (!active || request !== revision) return;
             if (redirected(r) || r.status === 401) return needLogin();
             if (r.status === 410) return expired();
             if (r.status === 403) return finish('Check your account', 'Review this request again before deciding.', true);
             if (r.status !== 204) return failed();
             if (decision === 'approve') finish('Sign-in approved', 'Check the other screen to finish signing in. You can close this page.');
             else finish('Request declined', 'No access was granted.');
-        }).catch(function () { if (active) failed(); });
+        }).catch(function () { if (active && request === revision) failed(); });
     }
     function review() {
         if (!/^[A-Z2-7]{20,64}$/.test(id)) return expired();
+        var request = ++revision;
         active = true;
         deciding = false;
         $('again').hidden = $('back').hidden = true;
         $('title').textContent = 'Checking request…';
         $('message').textContent = 'Wait for the matching number.';
         post('review', {id:id}).then(function (r) {
-            if (!active) return;
+            if (!active || request !== revision) return;
             if (redirected(r) || r.status === 401) return needLogin();
             if (r.status === 410) return expired();
             if (r.status === 403) return finish('Cannot approve here', 'Use a different browser already signed in to your account.');
             if (!r.ok) throw Error();
             return r.info;
         }).then(function (info) {
-            if (!active || !info) return;
+            if (!active || !info || request !== revision) return;
             csrf = info.csrf;
             $('title').textContent = 'Approve sign-in?';
             $('message').textContent = 'Only approve if you started this sign-in and both numbers match. Never approve a code someone sent you.';
@@ -208,13 +232,13 @@
             $('approve').onclick = function () { decide('approve'); };
             $('reject').onclick = function () { decide('reject'); };
             match(info);
-        }).catch(failed);
+        }).catch(function () { if (request === revision) failed(); });
     }
     // Retrying on the phone only checks status. A decision always needs a tap.
     $('again').onclick = function () {
         if (phone) review(); else location.reload();
     };
-    if (!window.fetch) {
-        finish('Browser update needed', 'Use a browser that supports device sign-in.');
-    } else if (phone) review(); else display();
+    if (phone) scan();
+    else if (!window.fetch) finish('Browser update needed', 'Use a browser that supports device sign-in.');
+    else display();
 }());

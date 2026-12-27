@@ -19,7 +19,7 @@
         <span>Device sign-in</span>
       </div>
       <h1 id="title">Connecting…</h1>
-      <p id="message" aria-live="polite">Checking your request.</p>
+      <p id="message" aria-live="polite">If this page does not load, try again or use your password.</p>
       <p id="device" hidden></p>
       <div id="match" hidden>
         <div class="label">Matching number</div>
@@ -31,12 +31,12 @@
         <button id="approve" hidden>Numbers match • Approve</button>
         <button id="reject" class="secondary" hidden>Decline</button>
         <button id="again" hidden>Get a new code</button>
-        <a id="back" href="../login" hidden>Use password instead</a>
+        <a id="back" href="../login">Use password instead</a>
       </div>
     </div>
     <div id="scan" hidden><img id="qr" alt="Scan with your phone camera"></div>
   </section>
-  <noscript>Enable JavaScript to sign in with a QR code, or <a href="../login">use your password</a>.</noscript>
+  <noscript>Enable JavaScript to sign in with a QR code.</noscript>
 </main>
 </body>
 </html>

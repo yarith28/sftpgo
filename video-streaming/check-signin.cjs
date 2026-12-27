@@ -35,6 +35,7 @@ async function check(browser, scenario) {
             if (request.method() === 'POST') submitted++;
             return route.fulfill({contentType:'text/html', body:login});
         }
+        if (scenario === 'no-script' && name === 'device/screen.js') return route.abort();
         if (!files.has(name)) return route.abort();
         return route.fulfill({path:path.join(assets, files.get(name))});
     });
@@ -54,6 +55,12 @@ async function check(browser, scenario) {
             }
             if (mode === 'old-tv') return new Promise(() => {});
             const info = {seconds:120, code:'123456', csrf:'example', device:'TV', account:'demo', ip:'example'};
+            if (mode === 'rescan' && action === 'decide') {
+                return new Promise(resolve => {
+                    window.finishDecision = () => resolve({ok:true, status:204});
+                });
+            }
+            if (mode === 'rescan' && window.calls.length > 2) info.code = '456789';
             if (window.calls.length === 1) {
                 // Headers reached the phone, but reading the body stalled.
                 return {ok:true, status:200, json:() => new Promise(resolve => {
@@ -64,7 +71,29 @@ async function check(browser, scenario) {
         };
     }, scenario);
     try {
-        if (scenario === 'resume') {
+        if (scenario === 'no-script') {
+            await page.goto(base + 'device/sign-in');
+            await page.getByText('Use password instead').click();
+            await page.waitForURL(base + 'login');
+        } else if (scenario === 'rescan') {
+            await page.goto(base + 'device/approve#' + 'A'.repeat(26));
+            await page.waitForFunction(() => !!window.release);
+            await page.evaluate(() => { location.hash = 'B'.repeat(26); });
+            await page.locator('#approve').waitFor();
+            await page.evaluate(() => window.release());
+            await page.waitForTimeout(100);
+            assert.equal(await page.locator('#code').innerText(), '123 456');
+            await page.locator('#reject').click();
+            await page.waitForFunction(() => !!window.finishDecision);
+            await page.evaluate(() => { location.hash = 'C'.repeat(26); });
+            await page.getByText('456 789').waitFor();
+            await page.evaluate(() => window.finishDecision());
+            await page.waitForTimeout(100);
+            assert.equal(await page.locator('#code').innerText(), '456 789');
+            assert(await page.locator('#approve').isEnabled());
+            assert.equal(new URL(page.url()).hash, '');
+            assert.deepEqual(await page.evaluate(() => window.calls), ['review', 'review', 'decide', 'review']);
+        } else if (scenario === 'resume') {
             await page.goto(base + 'login');
             await page.locator('input[name=password]').fill('synthetic');
             await page.locator('#sign_in_submit').click();
@@ -76,7 +105,12 @@ async function check(browser, scenario) {
             await page.goto(base + (phone ? 'device/approve#' + 'A'.repeat(26) : 'device/sign-in'));
             await page.locator('#again').waitFor();
             assert.equal(await page.locator('#title').innerText(), 'Could not connect');
-            if (phone) {
+            if (!phone) {
+                for (const [key, id] of [['ArrowDown', 'again'], ['ArrowDown', 'back'], ['ArrowUp', 'again']]) {
+                    await page.keyboard.press(key);
+                    assert.equal(await page.evaluate(() => document.activeElement.id), id);
+                }
+            } else {
                 await page.locator('#again').click();
                 await page.locator('#approve').waitFor();
                 await page.evaluate(() => window.release());
@@ -97,7 +131,7 @@ async function check(browser, scenario) {
         const options = engine === chromium && process.env.CHROME_CHANNEL ? {channel:process.env.CHROME_CHANNEL} : {};
         const browser = await engine.launch(options);
         try {
-            await Promise.all(['old-tv', 'stalled-body', 'resume'].map(mode => check(browser, mode)));
+            await Promise.all(['old-tv', 'stalled-body', 'resume', 'rescan', 'no-script'].map(mode => check(browser, mode)));
         } finally {
             await browser.close();
         }
