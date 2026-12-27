@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Exercise the actual WebClient scripts with synthetic, browser-local responses.
+// Every route is intercepted. No NAS, sign-in credentials or account are needed.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { chromium, webkit } = require('playwright');
+
+const origin = 'https://files.example.test';
+const base = origin + '/web/client/';
+const assets = path.join(__dirname, '..', 'internal', 'httpd');
+const files = new Map([
+    ['device/sign-in', 'device_login.html'],
+    ['device/approve', 'device_login.html'],
+    ['device/screen.js', 'device_login.js'],
+    ['device/screen.css', 'device_login.css'],
+    ['device/sign-in.js', 'login_tabs.js'],
+]);
+const login = `<form id="sign_in_form" action="login" method="post">
+    <input name="_form_token" value="sample" type="hidden">
+    <input name="password" type="password" required>
+    <div><button type="submit" id="sign_in_submit">Sign in</button></div>
+    <script defer src="device/sign-in.js"></script></form>`;
+
+async function check(browser, scenario) {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(15000);
+    const errors = [];
+    let submitted = 0;
+    page.on('pageerror', err => errors.push(err.message));
+    await page.route('**/*', route => {
+        const request = route.request();
+        if (!request.url().startsWith(base)) return route.abort();
+        const name = request.url().slice(base.length).split('#')[0];
+        if (name === 'login') {
+            if (request.method() === 'POST') submitted++;
+            return route.fulfill({contentType:'text/html', body:login});
+        }
+        if (!files.has(name)) return route.abort();
+        return route.fulfill({path:path.join(assets, files.get(name))});
+    });
+    await page.addInitScript(mode => {
+        if (mode === 'old-tv') window.AbortController = undefined;
+        let offset = 0;
+        const now = Date.now;
+        Date.now = () => now() + offset;
+        window.calls = [];
+        window.fetch = async function (url) {
+            const action = String(url).split('/').pop();
+            window.calls.push(action);
+            if (mode === 'resume') {
+                // The completion runs before delayed timers on wake.
+                offset = 12000;
+                return {ok:true, status:200, json:async () => ({token:'renewed'})};
+            }
+            if (mode === 'old-tv') return new Promise(() => {});
+            const info = {seconds:120, code:'123456', csrf:'example', device:'TV', account:'demo', ip:'example'};
+            if (window.calls.length === 1) {
+                // Headers reached the phone, but reading the body stalled.
+                return {ok:true, status:200, json:() => new Promise(resolve => {
+                    window.release = () => resolve({...info, code:'654321'});
+                })};
+            }
+            return {ok:true, status:200, json:async () => info};
+        };
+    }, scenario);
+    try {
+        if (scenario === 'resume') {
+            await page.goto(base + 'login');
+            await page.locator('input[name=password]').fill('synthetic');
+            await page.locator('#sign_in_submit').click();
+            await page.getByText(/Could not check this form/).waitFor();
+            assert.equal(submitted, 0);
+            assert(await page.locator('#sign_in_submit').isEnabled());
+        } else {
+            const phone = scenario === 'stalled-body';
+            await page.goto(base + (phone ? 'device/approve#' + 'A'.repeat(26) : 'device/sign-in'));
+            await page.locator('#again').waitFor();
+            assert.equal(await page.locator('#title').innerText(), 'Could not connect');
+            if (phone) {
+                await page.locator('#again').click();
+                await page.locator('#approve').waitFor();
+                await page.evaluate(() => window.release());
+                await page.waitForTimeout(100);
+                assert.equal(await page.locator('#code').innerText(), '123 456');
+                assert.deepEqual(await page.evaluate(() => window.calls), ['review', 'review']);
+            }
+        }
+        assert.deepEqual(errors, []);
+        console.log(browser.browserType().name(), scenario, 'passed');
+    } finally {
+        await page.close();
+    }
+}
+
+(async () => {
+    for (const engine of [chromium, webkit]) {
+        const options = engine === chromium && process.env.CHROME_CHANNEL ? {channel:process.env.CHROME_CHANNEL} : {};
+        const browser = await engine.launch(options);
+        try {
+            await Promise.all(['old-tv', 'stalled-body', 'resume'].map(mode => check(browser, mode)));
+        } finally {
+            await browser.close();
+        }
+    }
+})().catch(err => {
+    console.error(err);
+    process.exitCode = 1;
+});

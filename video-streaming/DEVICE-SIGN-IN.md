@@ -15,6 +15,7 @@ A scan by itself grants no access. The reference expires after two minutes. If t
 
 - The phone displays the same six digits as the new browser. Confirm them visually and tap once. The number helps you identify the screen. The server cannot tell whether you actually compared it.
 - Refreshing the new browser with its current cookie replaces the previous request, even if it was approved but still waiting to be claimed. Leaving the page sends a best-effort cancellation. If the network is down, the two-minute expiry still applies.
+- If the QR or approval screen stalls for ten seconds, use **Get a new code** on the new browser or **Check request again** on the phone. A delayed response cannot overwrite a newer review. The countdown includes the time spent waiting for the response.
 - The new browser retries a lost poll. On the phone, **Check request again** asks for the current state. It never resends a decision. If a tap was interrupted, look at the other screen first. An ended request can mean it was already claimed.
 - A signed-in browser opens its existing account. Sign out first to switch accounts. Signing out on the phone before redemption invalidates the outstanding approval. Once the new browser has its own session, sign out there separately.
 - The QR service allows eight pending requests per IP and 128 on the listener. Replacements count toward a separate rolling two-minute limit of 24 QR images per IP and 384 per listener. These limits apply to the source address reported by the trusted proxy, which some clients may share.
@@ -25,7 +26,7 @@ The HTTPS WebClient with device sign-in enabled gives each password form its own
 
 Each form expires after one configured cookie lifetime without activity (12 hours when `httpd.cookie_lifetime` is 720 minutes). Typing, clicking, touching or scrolling on a visible sign-in form requests renewal for that form only. The renewal request sends the hidden token with the browser's normal cookies. It never sends the username or password fields. An idle page does not send a periodic keepalive. Renewal requires JavaScript and a connection to the server before the deadline. A form that has expired or lost its browser binding needs a fresh page. Reload any login tabs left open from a previous build.
 
-On submit, the login page checks the form token before sending credentials. If the form is stale, the page clears the password and offers a fresh form or a way to continue the existing sign-in. If the check times out, tap **Sign in** again. Editing a field cancels the pending submission. When password and QR sign-ins compete in one browser, the first successful sign-in retires the other pending requests tied to that browser. Signing out also cancels a pending code in that browser.
+On submit, the login page checks the form token before sending credentials. If the form is stale, the page clears the password and offers a fresh form or a way to continue the existing sign-in. If the check takes eight seconds, tap **Sign in** again. A late response after a browser wakes cannot submit the password. Hiding the page cancels any scheduled activity renewal. Editing a field cancels the pending submission. When password and QR sign-ins compete in one browser, the first successful sign-in retires the other pending requests tied to that browser. Signing out also cancels a pending code in that browser.
 
 The rule applies before password sign-in. Authenticated sessions, MFA and the two-minute QR window retain their own limits. Use the executable and matching common login template together.
 
@@ -43,6 +44,8 @@ Use a disposable instance, generated credentials and two separate browser profil
 cd internal/httpd
 go test -run '^Test(Device|LoginTabs)' $(go list -f '{{join .GoFiles " "}}') device_login_test.go login_tabs_test.go
 ```
+
+Run `node video-streaming/check-signin.cjs` from the repository root with Playwright, Chromium and WebKit installed. If using installed Chrome, set `CHROME_CHANNEL=chrome`. This test intercepts the browser requests locally. It simulates a stalled response body, a TV without request cancellation and a login check that finishes after sleep.
 
 Check a successful scan, declining a request, reuse of the same phone tab, expiration, cancellation and a second attempt to claim the same request. Confirm that another browser cannot claim the QR, an unsigned visitor cannot decide, and signing out on one browser leaves the other signed in. Verify ordinary login with the feature disabled. Keep a matching executable and template pair for rollback.
 

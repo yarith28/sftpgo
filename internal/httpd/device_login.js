@@ -20,17 +20,38 @@
             method:'POST', credentials:'same-origin', cache:'no-store', headers:headers,
             redirect:'manual', body:JSON.stringify(data)
         };
-        var timeout;
         if (action === 'cancel') {
             options.keepalive = true;
-        } else if (window.AbortController) {
-            var controller = new AbortController();
-            options.signal = controller.signal;
-            timeout = setTimeout(function () { controller.abort(); }, 10000);
+            return fetch(action, options);
         }
-        return fetch(action, options).then(function (r) {
+        // A fetch resolves at the headers. Keep the deadline through reading
+        // the body and bound the wait even on TVs without AbortController.
+        var start = Date.now(), limit = 10000, controller, timeout;
+        if (window.AbortController) {
+            controller = new AbortController();
+            options.signal = controller.signal;
+        }
+        var task = fetch(action, options).then(function (r) {
+            if (!r.ok || (action !== 'start' && action !== 'review')) return r;
+            return r.json().then(function (info) {
+                if (!info || typeof info.seconds !== 'number' || !/^[0-9]{6}$/.test(info.code) ||
+                    (action === 'start' ? !info.id || !info.qr : !info.csrf)) throw Error();
+                // Time spent waiting cannot extend the displayed QR lifetime.
+                info.deadline = start + info.seconds * 1000;
+                return {ok:true, status:r.status, info:info};
+            });
+        });
+        var stalled = new Promise(function (_, reject) {
+            timeout = setTimeout(function () {
+                reject(Error());
+                if (controller) controller.abort();
+            }, limit);
+        });
+        return Promise.race([task, stalled]).then(function (result) {
             clearTimeout(timeout);
-            return r;
+            // A suspended tab can process network events before overdue timers.
+            if (Date.now() - start >= limit) throw Error();
+            return result;
         }, function (err) {
             clearTimeout(timeout);
             throw err;
@@ -78,6 +99,7 @@
         else finish('Code expired or replaced', 'Get a fresh code to try again.', true);
     }
     function failed() {
+        if (!active) return;
         if (phone && deciding) {
             finish('Check the other screen', 'The confirmation was interrupted. Check the request before trying again.', true);
         } else {
@@ -87,7 +109,7 @@
     function match(info) {
         code = info.code;
         $('code').textContent = code.slice(0, 3) + ' ' + code.slice(3);
-        deadline = Date.now() + info.seconds * 1000;
+        deadline = info.deadline;
         $('match').hidden = false;
         function tick() {
             var left = Math.ceil((deadline - Date.now()) / 1000);
@@ -123,10 +145,11 @@
     }
     function display() {
         post('start', {}).then(function (r) {
+            if (!active) return;
             if (r.status === 409) return openFiles();
             if (r.status === 429) return finish('Please wait', 'Try again in two minutes.', true);
             if (!r.ok) throw Error();
-            return r.json();
+            return r.info;
         }).then(function (info) {
             if (!active || !info) return;
             id = info.id;
@@ -168,11 +191,12 @@
         $('title').textContent = 'Checking request…';
         $('message').textContent = 'Wait for the matching number.';
         post('review', {id:id}).then(function (r) {
+            if (!active) return;
             if (redirected(r) || r.status === 401) return needLogin();
             if (r.status === 410) return expired();
             if (r.status === 403) return finish('Cannot approve here', 'Use a different browser already signed in to your account.');
             if (!r.ok) throw Error();
-            return r.json();
+            return r.info;
         }).then(function (info) {
             if (!active || !info) return;
             csrf = info.csrf;
@@ -190,5 +214,7 @@
     $('again').onclick = function () {
         if (phone) review(); else location.reload();
     };
-    if (phone) review(); else display();
+    if (!window.fetch) {
+        finish('Browser update needed', 'Use a browser that supports device sign-in.');
+    } else if (phone) review(); else display();
 }());

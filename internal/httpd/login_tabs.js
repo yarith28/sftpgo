@@ -56,7 +56,7 @@
             return;
         }
         cancel();
-        var job = pending = {submit: submit};
+        var job = pending = {submit: submit, deadline: Date.now() + 8000};
         var options = {
             method: 'POST', mode: 'same-origin', credentials: 'same-origin',
             redirect: 'error', cache: 'no-store',
@@ -81,13 +81,18 @@
             return res.json();
         }).then(function (data) {
             if (pending !== job) return;
+            // After sleep, a network task can run before the timeout.
+            // Never submit a password on the strength of a late response.
+            if (Date.now() >= job.deadline) return failed(job);
             if (!data || typeof data.token !== 'string' || !data.token) throw Error();
             cancel();
             token.value = data.token;
             if (submit) {
                 sending = true;
-                if (form.requestSubmit) form.requestSubmit(button);
-                else form.submit();
+                if (form.requestSubmit) {
+                    try { form.requestSubmit(button); }
+                    finally { sending = false; }
+                } else form.submit();
             }
         }).catch(function () { failed(job); });
     }
@@ -98,7 +103,12 @@
             // Editing either field cancels the previous intent to sign in.
             cancel();
         }
-        if (!timer) timer = setTimeout(function () { check(false); }, 1000);
+        if (timer) return;
+        var touched = Date.now();
+        timer = setTimeout(function () {
+            timer = null;
+            if (!document.hidden && Date.now() - touched < 8000) check(false);
+        }, 1000);
     }
     ['input','keydown','pointerdown','touchstart','wheel'].forEach(function (type) {
         form.addEventListener(type, activity, {passive:true});
@@ -115,6 +125,12 @@
         event.stopImmediatePropagation();
         if (!closed && !(pending && pending.submit)) check(true);
     }, true);
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+            clearTimeout(timer);
+            timer = null;
+        }
+    });
     window.addEventListener('pagehide', function () { leaving = true; cancel(); });
     window.addEventListener('pageshow', function (event) {
         leaving = false;
