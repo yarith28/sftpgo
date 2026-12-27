@@ -139,7 +139,17 @@ async function check(engine) {
     );
     assert.equal(stats.raw + stats.start + downloads, 0);
 
-    await choose(btn("Cancel"));
+    await btn("Play").focus();
+    for (const [key, target] of [
+      ["ArrowDown", "Download original"],
+      ["ArrowDown", "Cancel"],
+      ["ArrowUp", "Download original"],
+      ["ArrowDown", "Cancel"],
+    ]) {
+      await page.keyboard.press(key);
+      assert(await btn(target).evaluate(el => document.activeElement === el));
+    }
+    await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "detached" });
     await movie.focus();
     await page.keyboard.press("Enter");
@@ -186,7 +196,7 @@ async function check(engine) {
       stats,
       await page.locator("#watch-note").textContent(),
     );
-    await page.locator('#modal_video_player [data-bs-dismiss="modal"]').click();
+    await page.keyboard.press("Escape");
     await page.locator("#modal_video_player").waitFor({ state: "hidden" });
     await page
       .locator("#file_manager_list thead th")
@@ -246,7 +256,10 @@ async function check(engine) {
     );
     assert.equal(stats.paths[1], "/Another.mp4");
     assert.equal(stats.raw, 1);
-    await page.locator('#modal_video_player [data-bs-dismiss="modal"]').click();
+    const dismiss = page.locator('#modal_video_player [data-bs-dismiss="modal"]');
+    assert.equal(await dismiss.evaluate(el => el.tabIndex), 0);
+    await dismiss.focus();
+    await page.keyboard.press("Enter");
     await page.locator("#modal_video_player").waitFor({ state: "hidden" });
     await page.getByText("Folder.mp4", { exact: true }).click();
     await page.getByText("folder opened").waitFor();

@@ -100,6 +100,78 @@ async function check(browser, player, native) {
       fresh: [0, "auto"],
     });
     console.log(native ? "Native" : "hls.js", "retry, reordered qualities and clean reopen passed");
+    if (!native) return;
+    await p.clock.install();
+    await p.evaluate(() => {
+      NASVideo.stop();
+      window.attempt = 0;
+      window.fetch = async (url, options) => {
+        if (!url.endsWith("/start")) return new Response();
+        const wait = () => new Promise((resolve, reject) => {
+          options.signal.addEventListener("abort", () => reject(options.signal.reason));
+        });
+        if (++window.attempt === 1) return wait();
+        if (window.attempt === 2) return { ok: true, json: wait };
+        return { ok: true, json: async () => ({
+          id: "sample", duration: 90, tiers: [[640, 360, 600]],
+        }) };
+      };
+      window.openMovie = () => NASVideo.open("clip.mp4", "/web/client/files?path=/clip.mp4");
+      openMovie();
+    });
+    const status = () => p.evaluate(() => ({
+      retry: !document.querySelector("#watch-retry").hidden,
+      note: document.querySelector("#watch-note").textContent,
+      active: !document.querySelector("#watch-controls").hidden,
+    }));
+    const retry = () => p.evaluate(() => document.querySelector("#watch-retry").click());
+    for (let step = 0; step < 2; step++) {
+      if (step) await retry();
+      await p.clock.fastForward(59000);
+      assert.equal((await status()).retry, false);
+      await p.clock.fastForward(1100);
+      assert.equal((await status()).retry, true);
+      assert.match((await status()).note, /timed out/);
+    }
+    await retry();
+    assert.equal((await status()).retry, false);
+    await p.evaluate(() => {
+      document.querySelector("video").onloadedmetadata();
+      NASVideo.stop();
+      window.attempt = 0;
+      openMovie();
+      NASVideo.stop();
+      window.attempt = 2;
+      openMovie();
+    });
+    await p.evaluate(() => document.querySelector("video").onplaying());
+    await p.clock.fastForward(65000);
+    assert.equal((await status()).retry, false);
+    assert.equal((await status()).active, true);
+    await p.evaluate(() => {
+      NASVideo.stop();
+      delete window.Hls;
+      document.querySelector("video").canPlayType = () => "";
+      const append = document.head.appendChild.bind(document.head);
+      window.loads = 0;
+      document.head.appendChild = node => {
+        if (node.src?.endsWith("/hls.min.js")) {
+          window.loads++;
+          return node; // Never completes.
+        }
+        return append(node);
+      };
+      openMovie();
+    });
+    await p.clock.fastForward(31000);
+    assert.equal((await status()).retry, true);
+    await retry();
+    assert.equal(await p.evaluate(() => window.loads), 2);
+    await p.evaluate(() => NASVideo.stop());
+    await p.clock.fastForward(65000);
+    assert.equal((await status()).active, false);
+    assert.equal((await status()).note, "");
+    console.log("Startup, partial response and script timeouts, retry and closing during startup passed");
   } finally {
     await p.close();
   }

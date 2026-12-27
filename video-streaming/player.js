@@ -9,6 +9,29 @@
   const retry = document.querySelector('#watch-retry');
   const videoPath = /\.(mp4|m4v|mov|mkv|webm|avi|flv|mpg|mpeg|ts|mts|m2ts|mxf|wmv|asf|3gp|3g2|ogv|vob|divx|f4v|m2v|hevc|h264)$/i;
 
+  // The stock modal uses a non-focusable close icon and ignores Escape.
+  const modal = video.closest('#modal_video_player');
+  const dismiss = modal?.querySelector('[data-bs-dismiss="modal"]');
+  if (dismiss) {
+    if (!dismiss.matches('button')) {
+      dismiss.tabIndex = 0;
+      dismiss.setAttribute('role', 'button');
+      dismiss.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        if (!event.repeat) dismiss.click();
+      });
+    }
+    modal.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.repeat || event.isComposing || event.defaultPrevented ||
+          document.fullscreenElement || document.webkitFullscreenElement || video.webkitDisplayingFullscreen)
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss.click();
+    }, true);
+  }
+
   // The SFTPGo filename is a download link. Delegate so paging, sorting and
   // updating the directory never remove the choice or add duplicate handlers.
   document.addEventListener('click', event => {
@@ -41,6 +64,16 @@
     save.href = link.href;
     start.onclick = () => { choice.close(); play.click(); };
     save.onclick = cancel.onclick = () => choice.close();
+    choice.addEventListener('keydown', event => {
+      if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey ||
+          !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      const actions = [start, save, cancel];
+      const index = actions.indexOf(document.activeElement);
+      const next = index + (event.key === 'ArrowDown' ? 1 : -1);
+      event.preventDefault();
+      event.stopPropagation();
+      actions[Math.max(0, Math.min(next, actions.length - 1))].focus();
+    });
     choice.onclose = () => choice.remove();
     document.body.appendChild(choice);
     choice.showModal();
@@ -70,14 +103,58 @@
   }
   function library() {
     if (window.Hls) return Promise.resolve(window.Hls);
-    if (!script) script = new Promise((resolve,reject) => {
+    if (!script) script = new Promise((resolve, reject) => {
       const tag = document.createElement('script');
-      tag.src = base+'hls.min.js';
-      tag.onload = () => resolve(window.Hls);
-      tag.onerror = () => {script=null;reject(new Error('Player unavailable'));};
+      const timer = setTimeout(unavailable, 30000);
+      function unavailable() {
+        clearTimeout(timer);
+        tag.onload = tag.onerror = null;
+        tag.remove();
+        script = null;
+        reject(new Error('Player unavailable'));
+      }
+      tag.src = base + 'hls.min.js';
+      tag.onload = () => {
+        if (!window.Hls) return unavailable();
+        clearTimeout(timer);
+        resolve(window.Hls);
+      };
+      tag.onerror = unavailable;
       document.head.appendChild(tag);
     });
     return script;
+  }
+  // Bound both the request and the response body. A slow or interrupted
+  // connection must leave Retry usable without affecting an open stream.
+  async function prepare(file, seq) {
+    const request = new AbortController();
+    pending = request;
+    const timer = setTimeout(() => request.abort(), 60000);
+    try {
+      const res = await fetch(base + 'start', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-NAS-Player': '1' },
+        body: JSON.stringify({ path: file.path }),
+        signal: request.signal,
+      });
+      if (seq !== active) return;
+      if (!res.ok) {
+        failure(res.status === 401 || res.status === 403
+          ? 'Sign in again to play this file.'
+          : 'Unable to prepare this video. Retry or open the original.');
+        return;
+      }
+      return await res.json();
+    } catch (err) {
+      if (seq !== active) return;
+      if (!request.signal.aborted) throw err;
+      failure('Video preparation timed out. Check your connection and retry.');
+    } finally {
+      clearTimeout(timer);
+      if (pending === request) pending = null;
+    }
   }
   function failure(msg) {
     if (!current) return;
@@ -135,15 +212,9 @@
     quality.replaceChildren(new Option('Auto','auto'));
     quality.onchange=null;
     write('Preparing video…');
-    pending=new AbortController();
     try {
-      const res=await fetch(base+'start',{method:'POST',credentials:'same-origin',cache:'no-store',
-        headers:{'Content-Type':'application/json','X-NAS-Player':'1'},
-        body:JSON.stringify({path:file.path}),signal:pending.signal});
-      if(seq!==active)return;
-      if(!res.ok){failure(res.status===403?'Sign in again to play this file.':'Unable to prepare this video. Try the original.');return;}
-      const meta=await res.json();
-      if(seq!==active)return;
+      const meta = await prepare(file, seq);
+      if (seq !== active || !meta) return;
       const folder=base+meta.id+'/';
       const master=folder+'master.m3u8';
       meta.tiers.forEach(([w,h,k],i)=>quality.add(new Option(w+' × '+h+' · '+Number((k/1000).toFixed(2))+' Mbps',String(i))));
@@ -161,7 +232,7 @@
       const H = preferNative ? null : await library().catch(() => null);
       if (seq !== active) return;
       if (!H || !H.isSupported()) {
-        if (!native) return failure('This browser cannot play adaptive video.');
+        if (!native) return failure('Could not load the video player. Retry or open the original.');
         quality.disabled = false;
         quality.onchange = () => {
           if (seq !== active) return;
