@@ -61,6 +61,7 @@ var (
 )
 
 type httpdServer struct {
+	devices           *deviceLogins
 	binding           Binding
 	staticFilesPath   string
 	openAPIPath       string
@@ -177,6 +178,9 @@ func (s *httpdServer) renderClientLoginPage(w http.ResponseWriter, r *http.Reque
 		Languages:      s.binding.languages(),
 		FormDisabled:   s.binding.isWebClientLoginFormDisabled(),
 		CheckRedirect:  true,
+	}
+	if s.devices != nil && isTLS(r) {
+		data.DeviceSignInURL = webBaseClientPath + "/device/sign-in"
 	}
 	if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
 		data.CurrentURL += "?next=" + url.QueryEscape(target)
@@ -1655,6 +1659,7 @@ func (s *httpdServer) setupWebClientRoutes() {
 				renderPNGImage(w, r, dbBrandingConfig.getWebClientFavicon())
 			})
 		s.router.Get(webClientLoginPath, s.handleClientWebLogin)
+		s.registerDevices()
 		if s.isOIDCLoginEnabled(tokenAudienceWebClient) {
 			s.router.Get(webClientOIDCLoginPath, s.handleWebClientOIDCLogin)
 		}

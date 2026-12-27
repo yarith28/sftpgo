@@ -68,6 +68,9 @@ explicit grant from the SFTPGo Team (support@sftpgo.com).
 										<span class="spinner-border spinner-border-sm align-middle ms-2"></span>
 									</span>
 								</button>
+        {{- if .DeviceSignInURL}}
+        <a href="{{.DeviceSignInURL}}" id="device_sign_in" class="btn btn-lg btn-light-primary w-100 mb-5">Sign in with QR code</a>
+        {{- end}}
 								{{- end}}
 								{{- if .OpenIDLoginURL}}
 								<a href="{{.OpenIDLoginURL}}" class="btn btn-flex btn-outline flex-center {{if .FormDisabled}}btn-primary{{else}}btn-active-color-primary bg-state-light{{end}} btn-lg w-100 my-5">

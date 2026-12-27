@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Device sign-in</title>
+<link rel="stylesheet" href="screen.css">
+<script src="screen.js" defer></script>
+</head>
+<body>
+<main>
+  <section id="panel">
+    <div class="details">
+      <div class="mark">
+        <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="5" width="23" height="17" rx="3"/><path d="M13 22v5M8 27h10"/>
+          <rect x="20" y="12" width="10" height="16" rx="2" fill="#1853c5"/><path d="M24 25h2"/>
+        </svg>
+        <span>Device sign-in</span>
+      </div>
+      <h1 id="title">Connecting…</h1>
+      <p id="message" aria-live="polite">Checking your request.</p>
+      <p id="device" hidden></p>
+      <div id="match" hidden>
+        <div class="label">Matching number</div>
+        <div id="code"></div>
+        <div id="clock"></div>
+      </div>
+      <p id="scope" hidden>This device will be able to read, edit and delete files your account can access. Only approve a device you trust.</p>
+      <div id="actions">
+        <button id="approve" hidden>Numbers match • Approve</button>
+        <button id="reject" class="secondary" hidden>Decline</button>
+        <button id="again" hidden>Get a new code</button>
+        <a id="back" href="../login" hidden>Use password instead</a>
+      </div>
+    </div>
+    <div id="scan" hidden><img id="qr" alt="Scan with your phone camera"></div>
+  </section>
+  <noscript>Enable JavaScript to sign in with a QR code, or <a href="../login">use your password</a>.</noscript>
+</main>
+</body>
+</html>

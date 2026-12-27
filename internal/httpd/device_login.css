@@ -1,0 +1,29 @@
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;background:#f1f5fb;color:#132546}
+main{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:4vw}
+section{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:485px;background:white;border:1px solid #dbe3ef;border-radius:24px;padding:38px;box-shadow:0 14px 52px #13356912}
+section.showQR{max-width:1040px;padding:4vw}
+.details{min-width:0}
+.showQR .details{width:49%}
+.mark{color:#1853c5;font-size:15px;font-weight:650;display:flex;align-items:center}
+.mark svg{background:#1853c5;color:white;border-radius:10px;padding:6px;width:38px;height:38px;margin-right:11px}
+h1{font-size:32px;line-height:1.1;letter-spacing:-.035em;margin:24px 0 14px}
+p{font-size:17px;line-height:1.45;margin:12px 0;color:#3f526e;overflow-wrap:anywhere}
+#device{font-size:15px;font-weight:600;color:#132546}
+#match{border-radius:14px;background:#eff5ff;padding:17px 20px;margin:21px 0}
+.label{font-size:14px;color:#3b547d;font-weight:600}
+#code{font-variant-numeric:tabular-nums;font-size:40px;font-weight:700;line-height:1.4;letter-spacing:.07em}
+#clock,#scope{font-size:15px;color:#475e7d}
+#scan{width:46%;border-radius:18px;border:2px solid #e5ebf6;overflow:hidden}
+#qr{display:block;width:100%;image-rendering:pixelated}
+#actions{margin-top:20px}
+a,button{display:block;text-decoration:none;font:inherit;font-size:17px;text-align:center;cursor:pointer;color:#1853c5;font-weight:600;line-height:1.35;border:0;border-radius:12px}
+button{background:#1853c5;color:white;padding:15px 12px;width:100%;margin:10px 0}
+button:disabled{opacity:.6}
+.secondary{background:#eef2f8;color:#2b415f}
+a{padding:12px 0}
+.showQR a{text-align:left}
+a:focus,button:focus{outline:4px solid #ef9d21;outline-offset:4px}
+@media(min-width:1100px){.showQR h1{font-size:43px}.showQR p,.showQR a{font-size:21px}.showQR #code{font-size:49px}.showQR .label,.showQR #clock,.showQR .mark{font-size:18px}}
+@media(max-width:700px){main{padding:16px}section,section.showQR{padding:24px;border-radius:18px}.showQR{flex-direction:column-reverse}.showQR .details{width:100%}#scan{width:78%;max-width:290px;margin:0 auto 18px}.showQR .mark{display:none}h1,.showQR h1{font-size:28px;margin:18px 0 12px}.showQR h1{margin-top:0}#code{font-size:34px}#match{margin:14px 0;padding:14px 16px}#actions{margin-top:14px}}

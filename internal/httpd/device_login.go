@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package httpd
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"math/big"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/boombuler/barcode/qr"
+	"github.com/drakkan/sftpgo/v2/internal/common"
+	"github.com/drakkan/sftpgo/v2/internal/dataprovider"
+	"github.com/drakkan/sftpgo/v2/internal/jwt"
+	"github.com/drakkan/sftpgo/v2/internal/util"
+	"github.com/rs/xid"
+)
+
+const (
+	deviceTTL    = 2 * time.Minute
+	deviceCookie = "__Host-sftpgo-device"
+)
+
+//go:embed device_login.html
+var deviceHTML []byte
+
+//go:embed device_login.js
+var deviceJS []byte
+
+//go:embed device_login.css
+var deviceCSS []byte
+
+// The QR identifies a request. A separate browser-only cookie redeems it.
+// Keep pending approvals in memory on the originating WebClient listener.
+type deviceGrant struct {
+	proof                       [32]byte
+	ip, label, code             string
+	expires                     time.Time
+	username, subject, approver string
+	rejected                    bool
+}
+
+type deviceLogins struct {
+	sync.Mutex
+	origin  string
+	pending map[string]deviceGrant
+}
+
+func (s *httpdServer) registerDevices() {
+	origin := os.Getenv("SFTPGO_DEVICE_SIGNIN_ORIGIN")
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || "https://"+u.Host != origin ||
+		s.isShared != 0 || s.binding.isWebClientLoginFormDisabled() || s.binding.OIDC.isEnabled() {
+		return
+	}
+	d := &deviceLogins{origin: origin, pending: make(map[string]deviceGrant)}
+	s.devices = d
+	path := webBaseClientPath + "/device/"
+	group := s.router.With(d.guard)
+	for key, asset := range map[string]struct {
+		mime string
+		body []byte
+	}{
+		"sign-in": {"text/html", deviceHTML}, "approve": {"text/html", deviceHTML},
+		"screen.js": {"application/javascript", deviceJS}, "screen.css": {"text/css", deviceCSS},
+	} {
+		group.Get(path+key, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", asset.mime+"; charset=utf-8")
+			_, _ = w.Write(asset.body)
+		})
+	}
+	group.Post(path+"start", d.start)
+	group.Post(path+"cancel", s.pollDevice)
+	group.Post(path+"poll", s.pollDevice)
+	// Only a full browser login can review a request. API tokens, pending MFA
+	// sessions and admin cookies are not accepted.
+	signed := group.With(jwt.Verify(s.tokenAuth, jwt.TokenFromCookie), jwtAuthenticatorWebClient, s.checkAuthRequirements)
+	signed.Post(path+"review", s.reviewDevice)
+	signed.With(s.verifyCSRFHeader).Post(path+"decide", s.reviewDevice)
+}
+
+func (d *deviceLogins) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		origin := r.Header.Get("Origin")
+		if !isTLS(r) || r.URL.RawQuery != "" || (r.Method == "POST" && (r.Header.Get("X-Device-Action") != "1" ||
+			(origin != d.origin && origin != "https://"+r.Host) || r.Header.Get("Content-Type") != "application/json")) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+		w.Header().Set("Content-Type", "application/json")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (d *deviceLogins) reserve(id string, grant deviceGrant) bool {
+	d.Lock()
+	defer d.Unlock()
+	total := 0
+	for k, g := range d.pending {
+		if !time.Now().Before(g.expires) {
+			delete(d.pending, k)
+			continue
+		}
+		if g.ip == grant.ip {
+			total++
+		}
+	}
+	if total >= 8 || len(d.pending) >= 128 {
+		return false
+	}
+	d.pending[id] = grant
+	return true
+}
+
+func deviceImage(link string) (string, error) {
+	matrix, err := qr.Encode(link, qr.M, qr.Auto)
+	if err != nil {
+		return "", err
+	}
+	// Render whole modules with a four-module quiet zone on all sides.
+	const scale = 10
+	width := (matrix.Bounds().Dx() + 8) * scale
+	img := image.NewGray(image.Rect(0, 0, width, width))
+	for i := range img.Pix {
+		img.Pix[i] = 255
+	}
+	for y := 0; y < matrix.Bounds().Dy(); y++ {
+		for x := 0; x < matrix.Bounds().Dx(); x++ {
+			if color.GrayModel.Convert(matrix.At(x, y)).(color.Gray).Y > 127 {
+				continue
+			}
+			for row := 0; row < scale; row++ {
+				i := img.PixOffset((x+4)*scale, (y+4)*scale+row)
+				clear(img.Pix[i : i+scale])
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return "", err
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+}
+
+func deviceLabel(ua string) string {
+	agent := strings.ToLower(ua)
+	switch {
+	case strings.Contains(agent, "tizen") || strings.Contains(agent, "samsung smarttv"):
+		return "Samsung TV"
+	case strings.Contains(agent, "smart-tv") || strings.Contains(agent, "web0s"):
+		return "Smart TV"
+	case strings.Contains(agent, "iphone"):
+		return "iPhone"
+	case strings.Contains(agent, "ipad"):
+		return "iPad"
+	case strings.Contains(agent, "android"):
+		return "Android browser"
+	case strings.Contains(agent, "windows"):
+		return "Windows browser"
+	case strings.Contains(agent, "macintosh"):
+		return "Mac browser"
+	}
+	return "Web browser"
+}
+
+func setDeviceProof(w http.ResponseWriter, value string, seconds int) {
+	http.SetCookie(w, &http.Cookie{Name: deviceCookie, Path: "/", Value: value, MaxAge: seconds, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+}
+
+func (d *deviceLogins) start(w http.ResponseWriter, r *http.Request) {
+	id, proof := rand.Text(), rand.Text()
+	number, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		w.WriteHeader(500)
+		return
+	}
+	g := deviceGrant{proof: sha256.Sum256([]byte(proof)), ip: util.GetIPFromRemoteAddress(r.RemoteAddr),
+		label: deviceLabel(r.UserAgent()), code: fmt.Sprintf("%06d", number.Int64()), expires: time.Now().Add(deviceTTL)}
+	if !d.reserve(id, g) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	img, err := deviceImage(d.origin + webBaseClientPath + "/device/approve#" + id)
+	if err != nil {
+		w.WriteHeader(500)
+		return
+	}
+	setDeviceProof(w, proof, int(deviceTTL.Seconds()))
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "code": g.code, "qr": img, "seconds": int(deviceTTL.Seconds())})
+}
+
+type deviceInput struct{ ID, Decision, Code string }
+
+func (s *httpdServer) reviewDevice(w http.ResponseWriter, r *http.Request) {
+	claims, err := jwt.FromContext(r.Context())
+	if err != nil || claims.ID == "" || claims.Subject == "" || claims.Username == "" || claims.Expiry == nil {
+		w.WriteHeader(403)
+		return
+	}
+	var in deviceInput
+	if json.NewDecoder(r.Body).Decode(&in) != nil {
+		w.WriteHeader(400)
+		return
+	}
+	d := s.devices
+	deciding := strings.HasSuffix(r.URL.Path, "/decide")
+	if deciding {
+		u, err := getActiveUser(claims.Username, r)
+		if err != nil || u.GetSignature() != claims.Subject {
+			w.WriteHeader(403)
+			return
+		}
+	}
+	d.Lock()
+	g, ok := d.pending[in.ID]
+	if !ok || !time.Now().Before(g.expires) || g.username != "" || g.rejected {
+		d.Unlock()
+		w.WriteHeader(http.StatusGone)
+		return
+	}
+	if c, err := r.Cookie(deviceCookie); err == nil && sha256.Sum256([]byte(c.Value)) == g.proof {
+		d.Unlock()
+		w.WriteHeader(403)
+		return
+	}
+	if !deciding {
+		d.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"account": claims.Username, "code": g.code, "device": g.label, "ip": g.ip,
+			"csrf": createCSRFToken(w, r, s.csrfTokenAuth, "", webBaseClientPath), "seconds": int(time.Until(g.expires).Seconds())})
+		return
+	}
+	switch {
+	case in.Decision == "reject":
+		g.rejected = true
+	case in.Decision == "approve" && in.Code == g.code:
+		g.username, g.subject, g.approver = claims.Username, claims.Subject, claims.ID
+		if until := claims.Expiry.Time(); until.Before(g.expires) {
+			g.expires = until
+		}
+	default:
+		d.Unlock()
+		w.WriteHeader(400)
+		return
+	}
+	d.pending[in.ID] = g
+	d.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Take and delete a terminal grant atomically. A replay cannot mint a session.
+func (d *deviceLogins) take(id, proof, ip string, cancel bool) (deviceGrant, int) {
+	d.Lock()
+	defer d.Unlock()
+	g, ok := d.pending[id]
+	if !ok || g.ip != ip || g.proof != sha256.Sum256([]byte(proof)) {
+		return deviceGrant{}, http.StatusGone
+	}
+	if !cancel && time.Now().Before(g.expires) && !g.rejected && g.username == "" {
+		return deviceGrant{}, http.StatusAccepted
+	}
+	delete(d.pending, id)
+	if cancel {
+		return deviceGrant{}, http.StatusNoContent
+	}
+	if !time.Now().Before(g.expires) {
+		return deviceGrant{}, http.StatusGone
+	}
+	if g.rejected {
+		return deviceGrant{}, http.StatusForbidden
+	}
+	return g, http.StatusOK
+}
+
+func (s *httpdServer) pollDevice(w http.ResponseWriter, r *http.Request) {
+	var in deviceInput
+	cookie, err := r.Cookie(deviceCookie)
+	if err != nil || json.NewDecoder(r.Body).Decode(&in) != nil {
+		w.WriteHeader(http.StatusGone)
+		return
+	}
+	ip := util.GetIPFromRemoteAddress(r.RemoteAddr)
+	grant, status := s.devices.take(in.ID, cookie.Value, ip, strings.HasSuffix(r.URL.Path, "/cancel"))
+	if status == http.StatusGone || status == http.StatusAccepted {
+		w.WriteHeader(status)
+		return
+	}
+	setDeviceProof(w, "", -1)
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+		return
+	}
+	if invalidatedJWTTokens.Get(grant.approver) || common.Config.ExecutePostConnectHook(ip, common.ProtocolHTTP) != nil {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	user, err := dataprovider.GetUserWithGroupSettings(grant.username, "")
+	connID := common.ProtocolHTTP + "_" + xid.New().String()
+	if err != nil || user.GetSignature() != grant.subject || checkHTTPClientUser(&user, r, connID, true, false) != nil {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	defer user.CloseFs()
+	if user.CheckFsRoot(connID) != nil || !time.Now().Before(grant.expires) || invalidatedJWTTokens.Get(grant.approver) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	// Issue the regular WebClient cookie for this IP. Keep normal MFA, account
+	// restrictions and the original session lifetime in force.
+	w.Header().Del("Content-Type")
+	s.loginUser(w, r, &user, connID, ip, false, func(w http.ResponseWriter, _ *http.Request, _ *util.I18nError) { w.WriteHeader(403) })
+}

@@ -60,6 +60,7 @@ type commonBasePage struct {
 }
 
 type loginPage struct {
+	DeviceSignInURL string
 	commonBasePage
 	CurrentURL     string
 	Error          *util.I18nError
