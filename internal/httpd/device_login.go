@@ -30,8 +30,12 @@ import (
 )
 
 const (
-	deviceTTL    = 2 * time.Minute
-	deviceCookie = "__Host-sftpgo-device"
+	deviceTTL          = 2 * time.Minute
+	deviceCookie       = "__Host-sftpgo-device"
+	devicePendingPerIP = 8
+	devicePendingTotal = 128
+	deviceStartsPerIP  = 3 * devicePendingPerIP
+	deviceStartsTotal  = 3 * devicePendingTotal
 )
 
 //go:embed device_login.html
@@ -53,10 +57,16 @@ type deviceGrant struct {
 	rejected                    bool
 }
 
+type deviceIssue struct {
+	ip    string
+	until time.Time
+}
+
 type deviceLogins struct {
 	sync.Mutex
 	origin  string
 	pending map[string]deviceGrant
+	issued  []deviceIssue
 }
 
 func (s *httpdServer) registerDevices() {
@@ -82,7 +92,7 @@ func (s *httpdServer) registerDevices() {
 			_, _ = w.Write(asset.body)
 		})
 	}
-	group.Post(path+"start", d.start)
+	group.Post(path+"start", s.startDevice)
 	group.Post(path+"cancel", s.pollDevice)
 	group.Post(path+"poll", s.pollDevice)
 	// Only a full browser login can review a request. API tokens, pending MFA
@@ -111,12 +121,17 @@ func (d *deviceLogins) guard(next http.Handler) http.Handler {
 	})
 }
 
-func (d *deviceLogins) reserve(id string, grant deviceGrant) bool {
+// One outstanding code per proof cookie. Replace it under the same lock as
+// approval and redemption, including an approval the TV has not claimed yet.
+// Independent browsers behind the same router must not cancel each other.
+func (d *deviceLogins) reserve(id string, grant deviceGrant, previous string) bool {
 	d.Lock()
 	defer d.Unlock()
+	now := time.Now()
+	oldProof := sha256.Sum256([]byte(previous))
 	total := 0
 	for k, g := range d.pending {
-		if !time.Now().Before(g.expires) {
+		if !now.Before(g.expires) || (previous != "" && g.proof == oldProof) {
 			delete(d.pending, k)
 			continue
 		}
@@ -124,9 +139,27 @@ func (d *deviceLogins) reserve(id string, grant deviceGrant) bool {
 			total++
 		}
 	}
-	if total >= 8 || len(d.pending) >= 128 {
+	if total >= devicePendingPerIP || len(d.pending) >= devicePendingTotal {
 		return false
 	}
+	// Replacing a code releases a pending slot but still costs a QR render.
+	// Keep a bounded rolling window independent of cancellation and redemption.
+	recent := d.issued[:0]
+	starts := 0
+	for _, issued := range d.issued {
+		if now.Before(issued.until) {
+			recent = append(recent, issued)
+			if issued.ip == grant.ip {
+				starts++
+			}
+		}
+	}
+	clear(d.issued[len(recent):])
+	d.issued = recent
+	if starts >= deviceStartsPerIP || len(recent) >= deviceStartsTotal {
+		return false
+	}
+	d.issued = append(recent, deviceIssue{ip: grant.ip, until: now.Add(deviceTTL)})
 	d.pending[id] = grant
 	return true
 }
@@ -186,7 +219,20 @@ func setDeviceProof(w http.ResponseWriter, value string, seconds int) {
 	http.SetCookie(w, &http.Cookie{Name: deviceCookie, Path: "/", Value: value, MaxAge: seconds, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 }
 
-func (d *deviceLogins) start(w http.ResponseWriter, r *http.Request) {
+// Another tab may have completed an ordinary login while the QR was open.
+// Never silently replace a valid WebClient session or a pending MFA step.
+func (s *httpdServer) deviceSessionActive(r *http.Request) bool {
+	c, err := jwt.VerifyRequest(s.tokenAuth, r, jwt.TokenFromCookie)
+	return err == nil && c.ID != "" && c.HasAnyAudience([]string{tokenAudienceWebClient, tokenAudienceWebClientPartial}) &&
+		!invalidatedJWTTokens.Get(c.ID) && validateIPForToken(c, util.GetIPFromRemoteAddress(r.RemoteAddr)) == nil
+}
+
+func (s *httpdServer) startDevice(w http.ResponseWriter, r *http.Request) {
+	if s.deviceSessionActive(r) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	d := s.devices
 	id, proof := rand.Text(), rand.Text()
 	number, err := rand.Int(rand.Reader, big.NewInt(1000000))
 	if err != nil {
@@ -195,12 +241,18 @@ func (d *deviceLogins) start(w http.ResponseWriter, r *http.Request) {
 	}
 	g := deviceGrant{proof: sha256.Sum256([]byte(proof)), ip: util.GetIPFromRemoteAddress(r.RemoteAddr),
 		label: deviceLabel(r.UserAgent()), code: fmt.Sprintf("%06d", number.Int64()), expires: time.Now().Add(deviceTTL)}
-	if !d.reserve(id, g) {
+	var previous string
+	if cookie, err := r.Cookie(deviceCookie); err == nil {
+		previous = cookie.Value
+	}
+	if !d.reserve(id, g, previous) {
+		w.Header().Set("Retry-After", "120")
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
 	img, err := deviceImage(d.origin + webBaseClientPath + "/device/approve#" + id)
 	if err != nil {
+		d.take(id, proof, g.ip, true)
 		w.WriteHeader(500)
 		return
 	}
@@ -212,7 +264,8 @@ type deviceInput struct{ ID, Decision, Code string }
 
 func (s *httpdServer) reviewDevice(w http.ResponseWriter, r *http.Request) {
 	claims, err := jwt.FromContext(r.Context())
-	if err != nil || claims.ID == "" || claims.Subject == "" || claims.Username == "" || claims.Expiry == nil {
+	if err != nil || claims.ID == "" || claims.Subject == "" || claims.Username == "" ||
+		claims.Expiry == nil || !time.Now().Before(claims.Expiry.Time()) {
 		w.WriteHeader(403)
 		return
 	}
@@ -290,6 +343,18 @@ func (d *deviceLogins) take(id, proof, ip string, cancel bool) (deviceGrant, int
 	return g, http.StatusOK
 }
 
+// The polling client navigates once, after the session cookie has arrived.
+// A normal form redirect would cause fetch to request the files page as well.
+type deviceLoginResponse struct{ http.ResponseWriter }
+
+func (w deviceLoginResponse) WriteHeader(status int) {
+	if status == http.StatusFound {
+		w.Header().Del("Location")
+		status = http.StatusNoContent
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
 func (s *httpdServer) pollDevice(w http.ResponseWriter, r *http.Request) {
 	var in deviceInput
 	cookie, err := r.Cookie(deviceCookie)
@@ -298,12 +363,15 @@ func (s *httpdServer) pollDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := util.GetIPFromRemoteAddress(r.RemoteAddr)
-	grant, status := s.devices.take(in.ID, cookie.Value, ip, strings.HasSuffix(r.URL.Path, "/cancel"))
-	if status == http.StatusGone || status == http.StatusAccepted {
-		w.WriteHeader(status)
+	cancel := strings.HasSuffix(r.URL.Path, "/cancel")
+	if !cancel && s.deviceSessionActive(r) {
+		s.devices.take(in.ID, cookie.Value, ip, true)
+		w.WriteHeader(http.StatusConflict)
 		return
 	}
-	setDeviceProof(w, "", -1)
+	grant, status := s.devices.take(in.ID, cookie.Value, ip, cancel)
+	// The cookie expires on its own in two minutes. A late reply to cancel
+	// or poll must not delete a replacement code's cookie in another tab.
 	if status != http.StatusOK {
 		w.WriteHeader(status)
 		return
@@ -326,5 +394,5 @@ func (s *httpdServer) pollDevice(w http.ResponseWriter, r *http.Request) {
 	// Issue the regular WebClient cookie for this IP. Keep normal MFA, account
 	// restrictions and the original session lifetime in force.
 	w.Header().Del("Content-Type")
-	s.loginUser(w, r, &user, connID, ip, false, func(w http.ResponseWriter, _ *http.Request, _ *util.I18nError) { w.WriteHeader(403) })
+	s.loginUser(deviceLoginResponse{w}, r, &user, connID, ip, false, func(w http.ResponseWriter, _ *http.Request, _ *util.I18nError) { w.WriteHeader(403) })
 }

@@ -3,46 +3,86 @@
     var phone = /\/approve$/.test(location.pathname);
     var id = phone ? location.hash.slice(1) : '';
     var $ = function (name) { return document.getElementById(name); };
-    var deadline, timer, pollTimer, active = true, csrf, code;
+    var deadline, timer, pollTimer, active = true, deciding = false, csrf, code;
+    var instructions = 'Scan with a phone already signed in. Compare both numbers before approving.';
     if (phone) {
+        // Keep the request reference out of HTTP URLs, history and referrers.
         if (location.hash) history.replaceState(null, '', location.pathname);
-        // A phone may reuse the previous approval tab when scanning again.
         window.addEventListener('hashchange', function () {
             if (location.hash) location.reload();
         });
     }
 
-    // Keep the approval reference out of HTTP request URLs, history and referrers.
     function post(action, data) {
         var headers = {'Content-Type':'application/json','X-Device-Action':'1'};
         if (action === 'decide') headers['X-CSRF-TOKEN'] = csrf;
-        return fetch(action, {
+        var options = {
             method:'POST', credentials:'same-origin', cache:'no-store', headers:headers,
-            body:JSON.stringify(data)
+            redirect:'manual', body:JSON.stringify(data)
+        };
+        var timeout;
+        if (action === 'cancel') {
+            options.keepalive = true;
+        } else if (window.AbortController) {
+            var controller = new AbortController();
+            options.signal = controller.signal;
+            timeout = setTimeout(function () { controller.abort(); }, 10000);
+        }
+        return fetch(action, options).then(function (r) {
+            clearTimeout(timeout);
+            return r;
+        }, function (err) {
+            clearTimeout(timeout);
+            throw err;
         });
     }
-
-    function finish(title, text, destination, link, retry) {
+    function redirected(r) {
+        return r.type === 'opaqueredirect' || r.redirected || r.status === 302;
+    }
+    function stop() {
         active = false;
         clearInterval(timer);
         clearTimeout(pollTimer);
-        $('panel').className = '';
+        csrf = code = '';
         ['scan','match','approve','reject','device','scope'].forEach(function (key) { $(key).hidden = true; });
         $('qr').removeAttribute('src');
+        $('code').textContent = $('device').textContent = '';
+    }
+    function cancel() {
+        if (!phone && active && id) {
+            stop();
+            post('cancel', {id:id}).catch(function () {});
+        }
+    }
+    window.addEventListener('pagehide', function () {
+        cancel();
+        stop();
+    });
+    // A page brought back from the navigation cache must not reuse an approval.
+    window.addEventListener('pageshow', function (e) {
+        if (e.persisted) location.reload();
+    });
+    function finish(title, text, retry) {
+        stop();
+        $('panel').className = '';
         $('title').textContent = title;
         $('message').textContent = text;
         $('again').hidden = !retry;
-        $('back').href = destination;
-        $('back').textContent = link;
+        $('again').textContent = phone ? 'Check request again' : 'Get a new code';
+        $('back').href = phone ? '../files' : '../login';
+        $('back').textContent = phone ? 'Back to files' : 'Use password instead';
         $('back').hidden = false;
     }
     function expired() {
-        if (phone) finish('Request ended', 'Get a fresh QR code on the other device and scan it again.', '../files', 'Back to files');
-        else finish('Code expired', 'Get a fresh code to try again.', '../login', 'Use password instead', true);
+        if (phone) finish('Request ended', 'Check the other screen. If it still needs a sign-in, scan its current QR code.');
+        else finish('Code expired or replaced', 'Get a fresh code to try again.', true);
     }
     function failed() {
-        finish('Could not connect', 'Check your connection and try again with a new QR code.',
-            phone ? '../files' : '../login', phone ? 'Back to files' : 'Use password instead', !phone);
+        if (phone && deciding) {
+            finish('Check the other screen', 'The confirmation was interrupted. Check the request before trying again.', true);
+        } else {
+            finish('Could not connect', 'Check your connection and try again.', true);
+        }
     }
     function match(info) {
         code = info.code;
@@ -57,78 +97,98 @@
         timer = setInterval(tick, 500);
         tick();
     }
+    function openFiles() {
+        // Use a fixed local route. The WebClient handles any required MFA.
+        stop();
+        location.replace('../files');
+    }
+    function reconnect() {
+        if (!active) return;
+        $('message').textContent = 'Reconnecting… Keep this screen open.';
+        pollTimer = setTimeout(poll, 3000);
+    }
     function poll() {
         if (!active) return;
         post('poll', {id:id}).then(function (r) {
             if (!active) return;
-            if (r.redirected) {
-                var dest = new URL(r.url);
-                if (dest.origin !== location.origin) return failed();
-                location.replace(dest.href);
-                return;
-            }
-            if (r.status === 202) pollTimer = setTimeout(poll, 2000);
+            if (r.status === 204 || r.status === 409) return openFiles();
+            if (r.status === 202) {
+                $('message').textContent = instructions;
+                pollTimer = setTimeout(poll, 2000);
+            } else if (r.status >= 500 || r.status === 429) reconnect();
             else if (r.status === 410) expired();
-            else if (r.status === 403) finish('Sign-in declined', 'This request has ended.', '../login', 'Use password instead', true);
+            else if (r.status === 403) finish('Sign-in declined', 'This request has ended.', true);
             else failed();
-        }).catch(function () {
-            if (active) pollTimer = setTimeout(poll, 3000);
-        });
+        }).catch(reconnect);
     }
     function display() {
         post('start', {}).then(function (r) {
-            if (r.status === 429) return finish('Please wait', 'Try again in two minutes.', '../login', 'Use password instead', true);
+            if (r.status === 409) return openFiles();
+            if (r.status === 429) return finish('Please wait', 'Try again in two minutes.', true);
             if (!r.ok) throw Error();
             return r.json();
         }).then(function (info) {
-            if (!info) return;
+            if (!active || !info) return;
             id = info.id;
             $('panel').className = 'showQR';
             $('title').textContent = 'Scan to sign in';
-            $('message').textContent = 'Use the camera on a phone already signed in. Check that the numbers match, then approve on your phone.';
+            $('message').textContent = instructions;
             $('qr').src = info.qr;
             $('scan').hidden = $('back').hidden = false;
-            $('back').onclick = function () {
-                active = false;
-                post('cancel', {id:id}).catch(function () {});
-            };
+            $('back').onclick = cancel;
             match(info);
             pollTimer = setTimeout(poll, 1500);
         }).catch(failed);
     }
     function needLogin() {
-        finish('Sign in on this phone', 'Sign in here first. Then scan the code again using this browser.', '../login', 'Sign in');
+        finish('Sign in on this phone', 'Sign in here first. Then scan the code again using this browser.');
+        $('back').href = '../login';
+        $('back').textContent = 'Sign in';
     }
     function decide(decision) {
-        if (!active) return;
+        if (!active || deciding) return;
+        if (Date.now() >= deadline) return expired();
+        deciding = true;
         $('approve').disabled = $('reject').disabled = true;
         post('decide', {id:id, code:code, decision:decision}).then(function (r) {
-            if (r.redirected) return needLogin();
+            if (!active) return;
+            if (redirected(r) || r.status === 401) return needLogin();
             if (r.status === 410) return expired();
+            if (r.status === 403) return finish('Check your account', 'Review this request again before deciding.', true);
             if (r.status !== 204) return failed();
-            if (decision === 'approve') finish('Sign-in approved', 'Look at the other screen to finish signing in. You can close this page.', '../files', 'Back to files');
-            else finish('Request declined', 'No access was granted.', '../files', 'Back to files');
-        }).catch(failed);
+            if (decision === 'approve') finish('Sign-in approved', 'Check the other screen to finish signing in. You can close this page.');
+            else finish('Request declined', 'No access was granted.');
+        }).catch(function () { if (active) failed(); });
     }
     function review() {
         if (!/^[A-Z2-7]{20,64}$/.test(id)) return expired();
+        active = true;
+        deciding = false;
+        $('again').hidden = $('back').hidden = true;
+        $('title').textContent = 'Checking request…';
+        $('message').textContent = 'Wait for the matching number.';
         post('review', {id:id}).then(function (r) {
-            if (r.redirected || r.status === 401) return needLogin();
+            if (redirected(r) || r.status === 401) return needLogin();
             if (r.status === 410) return expired();
+            if (r.status === 403) return finish('Cannot approve here', 'Use a different browser already signed in to your account.');
             if (!r.ok) throw Error();
             return r.json();
         }).then(function (info) {
-            if (!info) return;
+            if (!active || !info) return;
             csrf = info.csrf;
             $('title').textContent = 'Approve sign-in?';
-            $('message').textContent = 'Only approve if you started this sign-in and see the same number on the other screen.';
+            $('message').textContent = 'Only approve if you started this sign-in and both numbers match. Never approve a code someone sent you.';
             $('device').textContent = info.device + ' · ' + info.ip + ' · ' + info.account;
             $('device').hidden = $('scope').hidden = $('approve').hidden = $('reject').hidden = false;
+            $('approve').disabled = $('reject').disabled = false;
             $('approve').onclick = function () { decide('approve'); };
             $('reject').onclick = function () { decide('reject'); };
             match(info);
         }).catch(failed);
     }
-    $('again').onclick = function () { location.reload(); };
+    // Retrying on the phone only checks status. A decision always needs a tap.
+    $('again').onclick = function () {
+        if (phone) review(); else location.reload();
+    };
     if (phone) review(); else display();
 }());

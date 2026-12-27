@@ -6,10 +6,18 @@ This optional extension is for a single SFTPGo process using local WebClient acc
 
 1. Sign in to the WebClient on your phone in the browser that opens camera links.
 2. On the new browser choose **Sign in with QR code** on the WebClient login page.
-3. Scan the QR using the phone camera. Compare the six digits on both screens and check the account and device. Only approve a request you initiated on a device in front of you. A device label is a hint provided by the browser.
+3. Scan the QR using the phone camera. Compare the six digits on both screens and check the account and device. Only approve a request you initiated on a device in front of you. A device label is a hint provided by the browser. Never approve a code sent to you in a message.
 4. The new browser gets a separate WebClient session with the same account permissions. Complete any required second factor. Sign out on a shared device when finished.
 
 A scan by itself grants no access. The reference expires after two minutes. If the phone opens a different browser, sign in there and rescan. Neither device needs to send the user's password to the other.
+
+## Refreshes and interruptions
+
+- The phone displays the same six digits as the new browser. Confirm them visually and tap once. The number helps you identify the screen. The server cannot tell whether you actually compared it.
+- Refreshing the new browser with its current cookie replaces the previous request, even if it was approved but still waiting to be claimed. Leaving the page sends a best-effort cancellation. If the network is down, the two-minute expiry still applies.
+- The new browser retries a lost poll. On the phone, **Check request again** asks for the current state. It never resends a decision. If a tap was interrupted, look at the other screen first. An ended request can mean it was already claimed.
+- A signed-in browser opens its existing account. Sign out first to switch accounts. Signing out on the phone before redemption invalidates the outstanding approval. Once the new browser has its own session, sign out there separately.
+- The QR service allows eight pending requests per IP and 128 on the listener. Replacements count toward a separate rolling two-minute limit of 24 QR images per IP and 384 per listener. These limits apply to the source address reported by the trusted proxy, which some clients may share.
 
 ## Enable
 
@@ -27,3 +35,5 @@ go test -run '^TestDevice' $(go list -f '{{join .GoFiles " "}}') device_login_te
 ```
 
 Check a successful scan, declining a request, reuse of the same phone tab, expiration, cancellation and a second attempt to claim the same request. Confirm that another browser cannot claim the QR, an unsigned visitor cannot decide, and signing out on one browser leaves the other signed in. Verify ordinary login with the feature disabled. Keep a matching executable and template pair for rollback.
+
+For regression testing, replace a code while the phone still displays its confirmation page, then try the old approval. Race two decisions and confirm only one succeeds. Sign out of the approving account before the first poll. Sign in normally in a second tab while a code is pending. Confirm the existing session survives. Interrupt a review, a decision response and the polling connection separately. Test an MFA account with a fresh second factor on the new browser.
