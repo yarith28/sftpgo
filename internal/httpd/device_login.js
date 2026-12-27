@@ -3,7 +3,7 @@
     var phone = /\/approve$/.test(location.pathname);
     var id = '', revision = 0, suspended = false;
     var $ = function (name) { return document.getElementById(name); };
-    var deadline, timer, pollTimer, active = true, deciding = false, polling = false, csrf, code;
+    var deadline, timer, pollTimer, imageTimer, active = true, deciding = false, polling = false, csrf, code;
     var instructions = 'Scan with a phone already signed in. Compare both numbers before approving.';
     // Scan links can open in the same tab. Drop the old controls immediately
     // and never let its delayed review or decision update the next request.
@@ -101,6 +101,8 @@
     function clearMatch() {
         clearInterval(timer);
         clearTimeout(pollTimer);
+        clearTimeout(imageTimer);
+        $('qr').onload = $('qr').onerror = null;
         csrf = code = '';
         ['scan','match','approve','reject','device','scope'].forEach(function (key) { $(key).hidden = true; });
         $('qr').removeAttribute('src');
@@ -207,24 +209,46 @@
             } else failed();
         }).catch(reconnect);
     }
+    function showImage(info) {
+        var qr = $('qr');
+        id = info.id;
+        $('back').onclick = cancel;
+        function unreadable() {
+            if (!active || id !== info.id) return;
+            cancel();
+            finish('Could not display the code', 'Try a new code or use your password.', true);
+        }
+        // Hold the matching number and polling until the TV can show the QR.
+        // Detach both handlers on cancellation, timeout or navigation.
+        qr.onerror = unreadable;
+        qr.onload = function () {
+            if (!active || id !== info.id) return;
+            if (!qr.naturalWidth || !qr.naturalHeight) return unreadable();
+            clearTimeout(imageTimer);
+            qr.onload = qr.onerror = null;
+            $('panel').className = 'showQR';
+            $('title').textContent = 'Scan to sign in';
+            $('message').textContent = instructions;
+            $('scan').hidden = false;
+            match(info);
+            if (active) pollTimer = setTimeout(poll, 1500);
+        };
+        imageTimer = setTimeout(unreadable, 8000);
+        qr.src = info.qr;
+    }
     function display() {
+        // Keep the working page when retrying during a connection outage.
+        id = '';
+        active = true;
+        $('again').hidden = true;
+        $('title').textContent = 'Connecting…';
+        $('message').textContent = 'Requesting a new sign-in code.';
         post('start', {}).then(function (r) {
             if (!active) return;
             if (r.status === 409) return openFiles();
             if (r.status === 429) return finish('Please wait', 'Try again in two minutes.', true);
             if (!r.ok) throw Error();
-            return r.info;
-        }).then(function (info) {
-            if (!active || !info) return;
-            id = info.id;
-            $('panel').className = 'showQR';
-            $('title').textContent = 'Scan to sign in';
-            $('message').textContent = instructions;
-            $('qr').src = info.qr;
-            $('scan').hidden = $('back').hidden = false;
-            $('back').onclick = cancel;
-            match(info);
-            if (active) pollTimer = setTimeout(poll, 1500);
+            showImage(r.info);
         }).catch(failed);
     }
     function needLogin() {
@@ -280,7 +304,8 @@
     }
     // Retrying on the phone only checks status. A decision always needs a tap.
     $('again').onclick = function () {
-        if (phone) review(); else location.reload();
+        if (active || $('again').hidden) return;
+        if (phone) review(); else display();
     };
     if (phone) scan();
     else if (!window.fetch) finish('Browser update needed', 'Use a browser that supports device sign-in.');

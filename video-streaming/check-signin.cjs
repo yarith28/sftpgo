@@ -45,6 +45,8 @@ async function check(browser, scenario) {
         const now = Date.now;
         Date.now = () => now() + offset;
         window.calls = [];
+        // A tiny decodable PNG isolates browser image loading from QR generation.
+        const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
         window.fetch = async function (url) {
             const action = String(url).split('/').pop();
             window.calls.push(action);
@@ -55,10 +57,16 @@ async function check(browser, scenario) {
             }
             if (mode === 'old-tv') return new Promise(() => {});
             const info = {seconds:120, code:'123456', csrf:'example', device:'TV', account:'demo', ip:'example'};
+            if (mode === 'offline-retry' || mode === 'image-error') {
+                if (action === 'cancel') return {ok:true, status:204};
+                if (mode === 'offline-retry' && window.calls.length < 3) throw Error('Offline');
+                const qr = mode === 'image-error' && window.calls.length === 1 ? 'data:image/png;base64,AA==' : png;
+                return {ok:true, status:200, json:async () => ({...info, id:'example', qr})};
+            }
             if (mode === 'finishing' || mode === 'last-poll') {
                 if (action === 'review' || action === 'start') {
                     return {ok:true, status:200, json:async () => ({
-                        ...info, id:'example', seconds:6, qr:'data:image/png;base64,'
+                        ...info, id:'example', seconds:6, qr:png
                     })};
                 }
                 // Cross the displayed deadline with just this reply pending.
@@ -92,6 +100,24 @@ async function check(browser, scenario) {
             await page.goto(base + 'device/sign-in');
             await page.getByText('Use password instead').click();
             await page.waitForURL(base + 'login');
+        } else if (scenario === 'offline-retry' || scenario === 'image-error') {
+            await page.goto(base + 'device/sign-in');
+            const again = page.locator('#again');
+            await again.waitFor();
+            assert(await page.locator('#match').isHidden());
+            if (scenario === 'offline-retry') {
+                await again.click();
+                await again.waitFor();
+                assert.deepEqual(await page.evaluate(() => window.calls), ['start', 'start']);
+            } else {
+                assert.equal(await page.locator('#title').textContent(), 'Could not display the code');
+                assert.deepEqual(await page.evaluate(() => window.calls), ['start', 'cancel']);
+            }
+            await again.click();
+            await page.locator('#qr').waitFor();
+            assert.equal(await page.locator('#code').innerText(), '123 456');
+            assert.equal(await page.evaluate(() => window.calls.filter(x => x === 'start').length),
+                scenario === 'offline-retry' ? 3 : 2);
         } else if (scenario === 'finishing') {
             await page.goto(base + 'device/approve#' + 'A'.repeat(26));
             await page.locator('#approve').click();
@@ -180,7 +206,7 @@ async function check(browser, scenario) {
         const browser = await engine.launch(options);
         try {
             const cases = ['old-tv', 'stalled-body', 'resume', 'rescan', 'return-review',
-                'finishing', 'last-poll', 'no-script'];
+                'finishing', 'last-poll', 'offline-retry', 'image-error', 'no-script'];
             await Promise.all(cases.map(mode => check(browser, mode)));
         } finally {
             await browser.close();
