@@ -256,11 +256,59 @@ async function check(engine) {
     );
     assert.equal(stats.paths[1], "/Another.mp4");
     assert.equal(stats.raw, 1);
+    const video = page.locator("#video_player");
+    await video.evaluate(v => v.pause());
+    const extras = page.locator("#watch-extras");
+    const picker = extras.locator("input");
+    const cues = () => video.evaluate(v =>
+      Array.from(v.textTracks).filter(t => t.mode === "showing")
+        .map(t => [t.cues[0].text, t.cues[0].startTime]));
+    const input = (name, data) => picker.setInputFiles({
+      name, mimeType:"text/plain", buffer:Buffer.from(data),
+    });
+    const before = await video.boundingBox();
+    await page.locator("#watch-caption-button").click();
+    assert(Math.abs((await video.boundingBox()).y - before.y) < 1);
+    const sample = "1\r\n00:00:01,100 --> 00:00:05,000\r\nHello\r\n";
+    await input("example.srt",sample);
+    await extras.locator("[data-remove]").waitFor();
+    assert.deepEqual(await cues(),[["Hello",1.1]]);
+    await extras.locator("[data-later]").click();
+    assert(Math.abs((await cues())[0][1] - 1.2) < 0.001);
+    await extras.locator("[data-zero]").click();
+    await input("invalid.srt","No timestamps");
+    await extras.getByText(/Choose a UTF-8/).waitFor();
+    assert.deepEqual(await cues(),[["Hello",1.1]]);
+    await input("example.vtt","WEBVTT\n\n00:00.400 --> 00:02.000\nWorld");
+    await extras.getByText(/example.vtt/).waitFor();
+    assert.deepEqual(await cues(),[["World",0.4]]);
+    await page.locator("#watch-speed").selectOption("1.25");
+    await extras.locator("[data-loop]").click();
+    assert.deepEqual(await video.evaluate(v => [v.playbackRate, v.loop, v.paused]),[1.25,true,true]);
+    await page.keyboard.press("j");
+    assert.equal(await video.evaluate(v => v.currentTime),0);
+    // Delay a disposable subtitle read until after dismissal.
+    await page.evaluate(() => {
+      const read = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = function () {
+        return new Promise(resolve => {
+          window.finishRead = () => resolve(read.call(this));
+        });
+      };
+    });
+    await input("delayed.srt", sample);
+    await page.waitForFunction(() => !!window.finishRead);
     const dismiss = page.locator('#modal_video_player [data-bs-dismiss="modal"]');
     assert.equal(await dismiss.evaluate(el => el.tabIndex), 0);
     await dismiss.focus();
     await page.keyboard.press("Enter");
     await page.locator("#modal_video_player").waitFor({ state: "hidden" });
+    await page.evaluate(() => window.finishRead());
+    await page.waitForTimeout(100);
+    assert.deepEqual(await cues(),[]);
+    assert.deepEqual(await video.evaluate(v => [v.defaultPlaybackRate, v.loop]),[1,false]);
+    assert.equal(await extras.locator("[role=status]").textContent(),"");
+    console.log(engine,"SRT, WebVTT, invalid file, timing, playback controls and late read cleanup passed");
     await page.getByText("Folder.mp4", { exact: true }).click();
     await page.getByText("folder opened").waitFor();
     assert.equal(stats.folder, 1);

@@ -94,6 +94,7 @@
     measured = '';
   }
   function stop() {
+    video.dispatchEvent(new Event('watch-reset'));
     release();
     current = null;
     toolbar.hidden = true;
@@ -316,4 +317,238 @@
       return true;
     },stop
   };
+})();
+
+// Extra playback controls. Keep the native timeline, volume and fullscreen
+// controls. Local captions are decoded in this document and never sent out.
+(() => {
+  'use strict';
+  const video = document.getElementById('video_player');
+  const bar = document.getElementById('watch-controls');
+  const modal = video?.closest('#modal_video_player');
+  if (!bar || !modal || document.getElementById('watch-extras')) return;
+  const style = document.createElement('style');
+  if (document.currentScript?.nonce) style.nonce = document.currentScript.nonce;
+  style.textContent = `
+    #modal_video_player .modal-dialog { align-items:flex-start; margin-block:clamp(8px,2vh,24px) }
+    #modal_video_player .modal-header { padding-block:12px }
+    #modal_video_player .modal-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+    #modal_video_player .modal-header [data-bs-dismiss] { flex:none }
+    #modal_video_player .modal-body { padding-block:14px }
+    #video_player:not(:fullscreen) { display:block; aspect-ratio:auto 16/9; object-fit:contain; max-height:clamp(180px,calc(100dvh - 324px),63vh)!important }
+    #watch-controls select { max-width:100% }
+    #watch-extras { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:10px }
+    #watch-extras :is(select,button) { font:inherit; min-height:34px; border-radius:8px; color:inherit; padding:5px 10px;
+      background:var(--bs-gray-100,#8881); border:1px solid var(--bs-gray-300,#8884) }
+    #watch-extras :is(select,button):hover { border-color:var(--bs-primary,#06c) }
+    #watch-extras :is(select,button):focus-visible { outline:2px solid var(--bs-primary,#06c); outline-offset:1px }
+    #watch-extras button[aria-pressed=true],#watch-extras button[aria-expanded=true] { background:#0764cb; color:white }
+    #watch-extras #watch-caption-button { margin-inline-start:auto }
+    #watch-extras #watch-caption-button::after { content:"▾"; margin-inline-start:6px }
+    #watch-extras #watch-caption-button[aria-expanded=true]::after { content:"▴" }
+    #watch-extras label { display:flex; align-items:center; gap:5px; margin:0 }
+    #watch-extras [hidden] { display:none!important }
+    #watch-extras [role=status] { overflow-wrap:anywhere; color:var(--bs-gray-700,inherit) }
+    #watch-caption-options { display:flex; flex-wrap:wrap; align-items:center; gap:9px; width:100%; padding-top:8px; border-top:1px solid #8884 }
+    #watch-caption-options p:empty { display:none }
+    #watch-caption-options p { width:100%; margin:0; font-size:.94em }
+    #watch-extras output { min-width:4.2em; font-variant-numeric:tabular-nums; text-align:center }
+    #watch-extras .time-shift { display:flex; align-items:center; gap:4px }
+    #watch-extras button { cursor:pointer }
+    #video_player[data-caption-size=small]::cue { font-size:75% }
+    #video_player[data-caption-size=large]::cue { font-size:140% }
+    #video_player[data-caption-size=largest]::cue { font-size:180% }
+    #video_player[data-caption-look=yellow]::cue { color:#ffeb67; background-color:#000b }
+    #video_player[data-caption-look=contrast]::cue { color:white; background-color:black }
+    #video_player[data-caption-look=shadow]::cue { color:white; background-color:transparent; text-shadow:0 1px 3px #000,0 0 4px #000 }
+    @media(max-width:720px),(pointer:coarse) {
+      #watch-extras :is(button,select) { min-height:42px; font-size:16px }
+      #watch-extras .time-shift { flex-wrap:wrap }
+      #watch-extras { font-size:14px }
+      #watch-extras :is(button,select){ padding:6px 8px }
+      #watch-extras #watch-caption-button { flex:1 1 140px }
+      #watch-extras .time-shift { width:100%; justify-content:space-between }
+      #watch-extras .key-hints { display:none }
+      #watch-controls select { font-size:16px }
+    }
+    @media(max-width:380px) {
+      #watch-extras label { flex:1 1 100px;justify-content:center }
+      #watch-extras #watch-caption-button { flex-basis:100% }
+      #watch-extras .time-shift button { padding-inline:5px }
+    }`;
+  document.head.append(style);
+  const extra = document.createElement('div');
+  extra.id = 'watch-extras';
+  extra.innerHTML = `
+    <button type="button" data-back aria-label="Back 10 seconds" title="Back 10 seconds (J)">−10 s</button>
+    <button type="button" data-forward aria-label="Forward 10 seconds" title="Forward 10 seconds (L)">+10 s</button>
+    <label>Speed<select id="watch-speed" aria-label="Playback speed">
+      <option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option>
+      <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2×</option>
+    </select></label>
+    <button type="button" data-loop aria-pressed="false">Loop</button>
+    <button type="button" id="watch-caption-button" aria-expanded="false" aria-controls="watch-caption-options">Subtitle settings</button>
+    <div id="watch-caption-options" hidden>
+      <button type="button" data-load>Open SRT or VTT…</button>
+      <input type="file" accept=".srt,.vtt,text/vtt,application/x-subrip" hidden>
+      <button type="button" data-remove hidden>Remove file</button>
+      <label>Size<select data-size><option value="small">Small</option><option value="normal" selected>Normal</option>
+        <option value="large">Large</option><option value="largest">Extra large</option></select></label>
+      <label>Style<select data-look><option value="default">Default</option><option value="yellow">Yellow</option>
+        <option value="contrast">High contrast</option><option value="shadow">Shadow</option></select></label>
+      <div role="group" aria-label="Subtitle timing" class="time-shift">
+        <button type="button" data-earlier>Earlier</button><output aria-label="Subtitle offset">0.0 s</output>
+        <button type="button" data-later>Later</button><button type="button" data-zero>Reset</button>
+      </div>
+      <p role="status"></p>
+      <p>Subtitle files stay in this browser.<span class="key-hints"> J and L skip 10 seconds. K plays or pauses. M mutes.</span></p>
+    </div>`;
+  bar.append(extra);
+  const $ = selector => extra.querySelector(selector);
+  const speed = $('#watch-speed'), loop = $('[data-loop]'), panel = $('#watch-caption-options');
+  const captions = $('#watch-caption-button'), file = $('input'), remove = $('[data-remove]');
+  const status = $('[role=status]'), embedded = document.getElementById('watch-subtitles');
+  let serial = 0, local, offset = 0;
+  const originals = new WeakMap();
+  function expand(show) {
+    panel.hidden = !show;
+    captions.setAttribute('aria-expanded', String(show));
+  }
+  captions.onclick = () => expand(panel.hidden);
+  function skip(seconds) {
+    if (video.readyState && Number.isFinite(video.duration))
+      video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + seconds));
+  }
+  $('[data-back]').onclick = () => skip(-10);
+  $('[data-forward]').onclick = () => skip(10);
+  speed.onchange = () => {
+    video.defaultPlaybackRate = Number(speed.value);
+    video.playbackRate = video.defaultPlaybackRate;
+  };
+  video.addEventListener('loadedmetadata', () => {
+    if (!bar.hidden) video.playbackRate = video.defaultPlaybackRate;
+  });
+  video.addEventListener('ratechange', () => {
+    if (bar.hidden || !video.readyState) return;
+    const rate = String(video.playbackRate);
+    if (Array.from(speed.options).some(o => o.value === rate)) speed.value = rate;
+  });
+  loop.onclick = () => {
+    video.loop = !video.loop;
+    loop.setAttribute('aria-pressed', String(video.loop));
+  };
+  modal.addEventListener('keydown', event => {
+    if (bar.hidden || event.defaultPrevented || event.isComposing || event.altKey || event.metaKey || event.ctrlKey ||
+        event.target.closest('input,select,textarea,[contenteditable=true]')) return;
+    const key = event.key.toLowerCase();
+    if (key === 'j' || key === 'l') skip(key === 'j' ? -10 : 10);
+    else if (key === 'k' && !event.repeat) {
+      if (video.paused) video.play().catch(() => {});
+      else video.pause();
+    } else if (key === 'm' && !event.repeat) video.muted = !video.muted;
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  $('[data-size]').onchange = e => { video.dataset.captionSize = e.target.value; };
+  $('[data-look]').onchange = e => { video.dataset.captionLook = e.target.value; };
+
+  // Reapply the offset from the original timestamps, never from a shifted
+  // copy. Embedded cues may be replaced when the playhead crosses a block.
+  function shift() {
+    for (const track of Array.from(video.textTracks)) {
+      if (track.kind !== 'subtitles' || track.mode === 'disabled') continue;
+      for (const cue of Array.from(track.cues || [])) {
+        if (!originals.has(cue)) originals.set(cue, [cue.startTime, cue.endTime]);
+        const [a,b] = originals.get(cue);
+        const start = Math.max(0,a + offset), end = Math.max(0,b + offset);
+        if (start >= cue.endTime) cue.endTime = end;
+        cue.startTime = start;
+        cue.endTime = end;
+      }
+    }
+  }
+  video.addEventListener('watch-cues', shift);
+  function timing(n) {
+    offset = Math.max(-10, Math.min(10, Math.round(n * 10) / 10));
+    $('output').textContent = (offset > 0 ? '+' : '') + offset.toFixed(1) + ' s';
+    video.dataset.subtitleDelay = String(offset);
+    video.dispatchEvent(new Event('watch-retime'));
+    shift();
+  }
+  $('[data-earlier]').onclick = () => timing(offset - 0.1);
+  $('[data-later]').onclick = () => timing(offset + 0.1);
+  $('[data-zero]').onclick = () => timing(0);
+  function clearLocal() {
+    serial++;
+    file.value = '';
+    remove.hidden = true;
+    status.textContent = '';
+    if (!local) return;
+    local.mode = 'hidden';
+    for (const cue of Array.from(local.cues || [])) local.removeCue(cue);
+    local.mode = 'disabled';
+  }
+  remove.onclick = clearLocal;
+  embedded?.addEventListener('change', clearLocal);
+  function seconds(stamp) {
+    const parts = stamp.replace(',', '.').split(':').map(Number);
+    if (parts.at(-1) >= 60 || parts.at(-2) >= 60) return NaN;
+    return parts.reduce((t, n) => 60 * t + n, 0);
+  }
+  function parse(text) {
+    const cues = [];
+    for (const block of text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split(/\n[ \t]*\n+/)) {
+      const lines = block.trim().split('\n');
+      if (!lines[0].includes('-->')) lines.shift();
+      const pair = lines.shift()?.match(/^((?:\d{1,4}:)?\d{2}:\d{2}[.,]\d{3})\s+-->\s+((?:\d{1,4}:)?\d{2}:\d{2}[.,]\d{3})(?:\s|$)/);
+      if (!pair || !lines.length) continue;
+      const a = seconds(pair[1]), b = seconds(pair[2]);
+      if (b > a) cues.push(new VTTCue(a, b, lines.join('\n')));
+      if (cues.length > 20000) throw Error();
+    }
+    if (!cues.length) throw Error();
+    return cues;
+  }
+  $('[data-load]').onclick = () => file.click();
+  file.onchange = async () => {
+    const source = file.files?.[0];
+    if (!source) return;
+    file.value = '';
+    const ticket = ++serial;
+    try {
+      if (source.size > 4194304) throw Error();
+      const cues = parse(new TextDecoder('utf-8', {fatal:true}).decode(await source.arrayBuffer()));
+      if (ticket !== serial || bar.hidden) return;
+      if (!local) local = video.addTextTrack('subtitles', 'Local subtitles');
+      if (embedded?.value) {
+        embedded.value = '';
+        embedded.dispatchEvent(new Event('change'));
+      }
+      clearLocal();
+      local.mode = 'hidden';
+      for (const cue of cues) local.addCue(cue);
+      local.mode = 'showing';
+      shift();
+      status.textContent = 'Local subtitles on · ' + source.name;
+      remove.hidden = false;
+    } catch {
+      if (ticket === serial) status.textContent = 'Choose a UTF-8 SRT or WebVTT file up to 4 MiB with at most 20,000 cues.';
+    }
+  };
+  video.addEventListener('watch-reset', () => {
+    clearLocal();
+    expand(false);
+    delete video.dataset.captionLook;
+    delete video.dataset.captionSize;
+    $('[data-look]').value = 'default';
+    $('[data-size]').value = 'normal';
+    offset = 0;
+    video.dataset.subtitleDelay = '0';
+    $('output').textContent = '0.0 s';
+    video.defaultPlaybackRate = video.playbackRate = 1;
+    speed.value = '1';
+    video.loop = false;
+    loop.setAttribute('aria-pressed', 'false');
+  });
 })();
