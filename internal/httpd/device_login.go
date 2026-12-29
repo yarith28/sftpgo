@@ -55,6 +55,7 @@ type deviceGrant struct {
 	expires                     time.Time
 	username, subject, approver string
 	loginRef                    string
+	auditRef                    string
 	rejected, claiming          bool
 }
 
@@ -250,6 +251,11 @@ func (s *httpdServer) startDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	g := deviceGrant{proof: sha256.Sum256([]byte(proof)), ip: util.GetIPFromRemoteAddress(r.RemoteAddr),
 		loginRef: s.currentLoginBinding(r), label: deviceLabel(r.UserAgent()), code: fmt.Sprintf("%06d", number.Int64()), expires: time.Now().Add(deviceTTL)}
+	// Correlate decisions without reusing any device proof or scan identifier.
+	if a := requestAudit(r); a != nil {
+		g.auditRef = a.ID
+		a.Flow = a.ID
+	}
 	var previous string
 	if cookie, err := r.Cookie(deviceCookie); err == nil {
 		previous = cookie.Value
@@ -304,6 +310,9 @@ func (s *httpdServer) reviewDevice(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
+	if a := requestAudit(r); a != nil {
+		a.Flow = g.auditRef
+	}
 	if !deciding {
 		d.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"account": claims.Username, "code": g.code, "device": g.label, "ip": g.ip,
@@ -325,6 +334,12 @@ func (s *httpdServer) reviewDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	d.pending[in.ID] = g
 	d.Unlock()
+	if a := requestAudit(r); a != nil {
+		a.Action = "qr.approve"
+		if g.rejected {
+			a.Action = "qr.decline"
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -342,15 +357,15 @@ func (d *deviceLogins) take(id, proof, ip string, cancel bool) (deviceGrant, int
 	}
 	if cancel {
 		delete(d.pending, id)
-		return deviceGrant{}, http.StatusNoContent
+		return deviceGrant{auditRef: g.auditRef}, http.StatusNoContent
 	}
 	if !time.Now().Before(g.expires) {
 		delete(d.pending, id)
-		return deviceGrant{}, http.StatusGone
+		return deviceGrant{auditRef: g.auditRef}, http.StatusGone
 	}
 	if g.rejected {
 		delete(d.pending, id)
-		return deviceGrant{}, http.StatusForbidden
+		return deviceGrant{auditRef: g.auditRef}, http.StatusForbidden
 	}
 	if g.claiming {
 		return deviceGrant{}, http.StatusGone
@@ -411,6 +426,9 @@ func (s *httpdServer) pollDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grant, status := s.devices.take(in.ID, cookie.Value, ip, cancel)
+	if a := requestAudit(r); a != nil {
+		a.Flow = grant.auditRef
+	}
 	// The cookie expires on its own in two minutes. A late reply to cancel
 	// or poll must not delete a replacement code's cookie in another tab.
 	if status != http.StatusOK {

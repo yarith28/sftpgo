@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -202,6 +203,9 @@ func (s *httpdServer) renderClientLoginPage(w http.ResponseWriter, r *http.Reque
 
 func (s *httpdServer) handleWebClientLogout(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodySize)
+	if a := requestAudit(r); a != nil {
+		a.Outcome = "success"
+	}
 	s.retireClientForms(w, r)
 	removeCookie(w, r, webBaseClientPath)
 	s.logoutOIDCUser(w, r)
@@ -276,6 +280,10 @@ func (s *httpdServer) handleWebClientLoginPost(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if err := s.verifyClientLogin(r); err != nil {
+		if a := requestAudit(r); a != nil {
+			a.Outcome = "rejected"
+			a.Reason = "invalid_form"
+		}
 		if err == errClientFormUsed {
 			http.Redirect(w, r, s.clientLoginURL(r, webClientLoginPath), http.StatusSeeOther)
 			return
@@ -295,6 +303,10 @@ func (s *httpdServer) handleWebClientLoginPost(w http.ResponseWriter, r *http.Re
 
 	user, err := dataprovider.CheckUserAndPass(username, password, ipAddr, protocol)
 	if err != nil {
+		if a := requestAudit(r); a != nil {
+			a.Outcome = "rejected"
+			a.Reason = "authentication_failed"
+		}
 		updateLoginMetrics(&user, dataprovider.LoginMethodPassword, ipAddr, err, r)
 		s.renderClientLoginPage(w, r,
 			util.NewI18nError(dataprovider.ErrInvalidCredentials, util.I18nErrorInvalidCredentials))
@@ -310,6 +322,10 @@ func (s *httpdServer) handleWebClientLoginPost(w http.ResponseWriter, r *http.Re
 	defer user.CloseFs()
 	err = user.CheckFsRoot(connectionID)
 	if err != nil {
+		if a := requestAudit(r); a != nil {
+			a.Outcome = "error"
+			a.Reason = "storage_unavailable"
+		}
 		logger.Warn(logSender, connectionID, "unable to check fs root: %v", err)
 		updateLoginMetrics(&user, dataprovider.LoginMethodPassword, ipAddr, common.ErrInternalFailure, r)
 		s.renderClientLoginPage(w, r, util.NewI18nError(err, util.I18nErrorFsGeneric))
@@ -830,6 +846,13 @@ func (s *httpdServer) loginUser(
 		updateLoginMetrics(user, dataprovider.LoginMethodPassword, ipAddr, common.ErrInternalFailure, r)
 		errorFunc(w, r, util.NewI18nError(err, util.I18nError500Message))
 		return
+	}
+	if a := requestAudit(r); a != nil {
+		a.Account = user.Username
+		a.Outcome = "success"
+		if audience == tokenAudienceWebClientPartial {
+			a.Outcome = "mfa_required"
+		}
 	}
 	s.retireClientForms(w, r)
 	if audience == tokenAudienceWebClientPartial {
@@ -1359,6 +1382,13 @@ func (s *httpdServer) initializeRouter() error {
 	s.router.Use(middleware.RequestID)
 	s.router.Use(s.parseHeaders)
 	s.router.Use(logger.NewStructuredLogger(logger.GetLogger()))
+	if dir := os.Getenv("SFTPGO_WEBCLIENT_AUDIT_DIR"); s.enableWebClient && dir != "" {
+		sink, err := openClientAudit(dir)
+		if err != nil {
+			return err
+		}
+		s.router.Use(clientAudit(sink))
+	}
 	s.router.Use(middleware.Recoverer)
 	if s.binding.Security.Enabled {
 		secureMiddleware := secure.New(secure.Options{

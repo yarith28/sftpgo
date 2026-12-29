@@ -1344,12 +1344,19 @@ func (s *httpdServer) handleClientGetFiles(w http.ResponseWriter, r *http.Reques
 		info, err = connection.Stat(name, 0)
 	}
 	if err != nil {
+		if a := requestAudit(r); a != nil {
+			a.Outcome = "error"
+			a.Reason = "stat_failed"
+		}
 		s.renderFilesPage(w, r, path.Dir(name), util.NewI18nError(err, i18nFsMsg(getRespStatus(err))), &user)
 		return
 	}
 	if info.IsDir() {
 		s.renderFilesPage(w, r, name, nil, &user)
 		return
+	}
+	if a := requestAudit(r); a != nil {
+		a.Action = "file.download"
 	}
 	if status, err := downloadFile(w, r, connection, name, info, false, nil); err != nil && status != 0 {
 		if status > 0 {
@@ -2231,7 +2238,7 @@ func taskDeleteDir(w http.ResponseWriter, r *http.Request) {
 		sendAPIResponse(w, r, nil, "Unable to create task", http.StatusInternalServerError)
 		return
 	}
-	go executeDeleteTask(connection, task)
+	go executeDeleteTask(connection, task, auditJob(r))
 	sendAPIResponse(w, r, nil, task.ID, http.StatusAccepted)
 }
 
@@ -2256,7 +2263,7 @@ func taskRenameFsEntry(w http.ResponseWriter, r *http.Request) {
 		sendAPIResponse(w, r, nil, "Unable to create task", http.StatusInternalServerError)
 		return
 	}
-	go executeRenameTask(connection, task)
+	go executeRenameTask(connection, task, auditJob(r))
 	sendAPIResponse(w, r, nil, task.ID, http.StatusAccepted)
 }
 
@@ -2291,11 +2298,14 @@ func taskCopyFsEntry(w http.ResponseWriter, r *http.Request) {
 		sendAPIResponse(w, r, nil, "Unable to create task", http.StatusInternalServerError)
 		return
 	}
-	go executeCopyTask(connection, task)
+	go executeCopyTask(connection, task, auditJob(r))
 	sendAPIResponse(w, r, nil, task.ID, http.StatusAccepted)
 }
 
-func executeDeleteTask(conn *Connection, task webTaskData) {
+func executeDeleteTask(conn *Connection, task webTaskData, finish func(int)) {
+	if finish != nil {
+		defer func() { finish(task.Status) }()
+	}
 	defer common.Connections.Remove(conn.GetID())
 
 	stopKeepAlive := startKeepAliveTask(task, conn, 2*time.Minute)
@@ -2311,7 +2321,10 @@ func executeDeleteTask(conn *Connection, task webTaskData) {
 	conn.Log(logger.LevelDebug, "delete task finished, status: %d, update task err: %v", status, err)
 }
 
-func executeRenameTask(conn *Connection, task webTaskData) {
+func executeRenameTask(conn *Connection, task webTaskData, finish func(int)) {
+	if finish != nil {
+		defer func() { finish(task.Status) }()
+	}
 	defer common.Connections.Remove(conn.GetID())
 
 	stopKeepAlive := startKeepAliveTask(task, conn, 2*time.Minute)
@@ -2342,7 +2355,10 @@ func executeRenameTask(conn *Connection, task webTaskData) {
 	conn.Log(logger.LevelDebug, "rename task finished, status: %d, update task err: %v", status, err)
 }
 
-func executeCopyTask(conn *Connection, task webTaskData) {
+func executeCopyTask(conn *Connection, task webTaskData, finish func(int)) {
+	if finish != nil {
+		defer func() { finish(task.Status) }()
+	}
 	defer common.Connections.Remove(conn.GetID())
 
 	stopKeepAlive := startKeepAliveTask(task, conn, 2*time.Minute)

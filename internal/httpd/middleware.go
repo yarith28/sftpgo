@@ -187,6 +187,7 @@ func jwtAuthenticatorWebClient(next http.Handler) http.Handler {
 		}
 
 		// Token is authenticated, pass it through
+		auditAuthenticated(r)
 		next.ServeHTTP(w, r)
 	})
 }
