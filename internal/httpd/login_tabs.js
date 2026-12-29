@@ -6,6 +6,17 @@
     var button = document.getElementById('sign_in_submit');
     if (!token || !button || !document.currentScript || !window.fetch) return;
     var endpoint = new URL('form-activity', document.currentScript.src);
+    // A phone returning from a scan should finish signing in here instead
+    // of starting another device request from the QR sign-in button.
+    var qrLink = document.getElementById('device_sign_in');
+    var target = new URL(form.action).searchParams.get('next') || '';
+    if (qrLink && target.split('#')[0] === new URL('approve', endpoint).pathname &&
+        /#resume=[a-f0-9]{32}$/.test(target)) {
+        var hint = document.createElement('p');
+        hint.className = 'text-center text-gray-700 mb-4';
+        hint.textContent = 'Sign in to review the matching number. You’ll approve the other device separately.';
+        qrLink.parentNode.replaceChild(hint, qrLink);
+    }
     var timer, pending, closed = false, sending = false, leaving = false;
     var notice = document.createElement('div');
     notice.setAttribute('role', 'alert');

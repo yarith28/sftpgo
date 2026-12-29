@@ -228,3 +228,39 @@ func TestLoginTabsDeviceAndPassword(t *testing.T) {
 		})
 	}
 }
+
+func TestLoginTabsResumeReview(t *testing.T) {
+	s := tabsFixture(t)
+	tag := "01020304abcdef1234567890abcdef12"
+	prefix := webBaseClientPath + "/device/approve#resume="
+	next := prefix + tag
+	request := func(target string) *http.Request {
+		return httptest.NewRequest("GET", s.devices.origin+webClientLoginPath+"?next="+url.QueryEscape(target), nil)
+	}
+	for _, path := range []string{webClientLoginPath, webClientTwoFactorPath, webClientTwoFactorRecoveryPath} {
+		if got := s.clientLoginURL(request(next), path); got != path+"?next="+url.QueryEscape(next) {
+			t.Errorf("lost the phone return at %v", path)
+		}
+	}
+	for _, target := range []string{prefix, prefix + tag[:31], next + "0", prefix + "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+		webBaseClientPath + "/device/approve", webBaseClientPath + "/device/approve?resume=" + tag,
+		"https://files.example.test" + next, webBaseClientPath + "/device/sign-in#resume=" + tag} {
+		if _, ok := s.clientLoginTarget(request(target)); ok {
+			t.Error("unexpected review target", target)
+		}
+	}
+	insecure := request(next)
+	insecure.TLS = nil
+	if _, ok := s.clientLoginTarget(insecure); ok {
+		t.Fatal("QR return requires HTTPS")
+	}
+	secure := request(next)
+	s.devices = nil
+	if _, ok := s.clientLoginTarget(secure); ok {
+		t.Fatal("QR return without device login")
+	}
+	secure.URL.RawQuery = "next=" + url.QueryEscape(webClientFilesPath+"?path=%2F")
+	if got, ok := s.clientLoginTarget(secure); !ok || got != webClientFilesPath+"?path=%2F" {
+		t.Fatal("lost ordinary Files destination")
+	}
+}

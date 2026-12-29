@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -159,6 +160,29 @@ func (s *httpdServer) retireClientForms(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
+// Allow just the QR review page in addition to the usual Files targets.
+// The random tag associates a form with one scan in the same browser tab.
+// It contains no device request ID and grants no authority.
+func (s *httpdServer) clientLoginTarget(r *http.Request) (string, bool) {
+	next := r.URL.Query().Get("next")
+	if s.devices != nil && isTLS(r) {
+		prefix := webBaseClientPath + "/device/approve#resume="
+		if tag, ok := strings.CutPrefix(next, prefix); ok && len(tag) == 32 {
+			if _, err := hex.DecodeString(tag); err == nil && tag == strings.ToLower(tag) {
+				return next, true
+			}
+		}
+	}
+	return safeRedirectTarget(next, webClientFilesPath)
+}
+
+func (s *httpdServer) clientLoginURL(r *http.Request, path string) string {
+	if target, ok := s.clientLoginTarget(r); ok {
+		return path + "?next=" + url.QueryEscape(target)
+	}
+	return path
+}
+
 // Don't replace the session established by another tab, including pending MFA.
 func (s *httpdServer) redirectSignedInClient(w http.ResponseWriter, r *http.Request) bool {
 	if s.devices == nil || !isTLS(r) {
@@ -169,7 +193,7 @@ func (s *httpdServer) redirectSignedInClient(w http.ResponseWriter, r *http.Requ
 		return false
 	}
 	dest := webClientFilesPath
-	if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
+	if target, ok := s.clientLoginTarget(r); ok {
 		dest = target
 	}
 	if c.Audience.Contains(tokenAudienceWebClientPartial) {

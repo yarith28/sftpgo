@@ -44,6 +44,9 @@ async function check(browser, scenario) {
         return route.fulfill({path:path.join(assets, files.get(name))});
     });
     await page.addInitScript(mode => {
+        if (mode === 'no-storage') Object.defineProperty(window, 'sessionStorage', {
+            get() { throw new Error('Storage disabled'); }
+        });
         if (mode === 'old-tv') window.AbortController = undefined;
         let offset = 0;
         const now = Date.now;
@@ -61,6 +64,10 @@ async function check(browser, scenario) {
             }
             if (mode === 'old-tv') return new Promise(() => {});
             const info = {seconds:120, code:'123456', csrf:'example', device:'TV', account:'demo', ip:'example'};
+            if (mode === 'no-storage' || mode.startsWith('phone-return')) {
+                if (mode === 'no-storage' || !sessionStorage.getItem('test-signed-in')) return {status:401};
+                return {ok:true, status:200, json:async () => info};
+            }
             if (mode === 'reconnect') {
                 if (action === 'start') return {ok:true, status:200, json:async () => ({...info, id:'example', qr:png})};
                 if (window.calls.length === 2) return {ok:false, status:503};
@@ -118,7 +125,36 @@ async function check(browser, scenario) {
         };
     }, scenario);
     try {
-        if (scenario === 'no-script') {
+        if (scenario.startsWith('phone-return') || scenario === 'no-storage') {
+            const id = 'P'.repeat(26);
+            await page.goto(base + 'device/approve#' + id);
+            await page.getByText('Sign in on this phone').waitFor();
+            const link = new URL(await page.locator('#back').getAttribute('href'), page.url());
+            assert.equal(link.pathname, '/web/client/login');
+            assert(!link.href.includes(id));
+            assert(!page.url().includes(id));
+            if (scenario === 'no-storage') {
+                assert.equal(link.search, '');
+                await page.getByText(/scan again/).waitFor();
+            } else {
+                const next = link.searchParams.get('next');
+                assert.match(next, /^\/web\/client\/device\/approve#resume=[a-f0-9]{32}$/);
+                await page.goto(base + 'login');
+                await page.evaluate(() => sessionStorage.setItem('test-signed-in', '1'));
+                if (scenario === 'phone-return-stale') {
+                    await page.goto(origin + next + '0');
+                    await page.getByText('Request ended').waitFor();
+                    assert.deepEqual(await page.evaluate(() => window.calls), []);
+                }
+                await page.goto(origin + next);
+                await page.locator('#approve').waitFor();
+                assert.equal(page.url(), base + 'device/approve');
+                assert.deepEqual(await page.evaluate(() => window.calls), ['review']);
+                await page.reload();
+                await page.getByText('Request ended').waitFor();
+                assert.deepEqual(await page.evaluate(() => window.calls), []);
+            }
+        } else if (scenario === 'no-script') {
             await page.goto(base + 'device/sign-in');
             await page.getByText('Use password instead').click();
             await page.waitForURL(base + 'login');
@@ -279,7 +315,7 @@ async function check(browser, scenario) {
         const options = engine === chromium && process.env.CHROME_CHANNEL ? {channel:process.env.CHROME_CHANNEL} : {};
         const browser = await engine.launch(options);
         try {
-            const cases = ['old-tv', 'stalled-body', 'resume', 'rescan', 'return-review',
+            const cases = ['phone-return', 'phone-return-stale', 'no-storage', 'old-tv', 'stalled-body', 'resume', 'rescan', 'return-review',
                 'reconnect', 'sending-approve', 'sending-reject', 'switch-request',
                 'hidden-submit', 'hidden-expiry', 'finishing', 'last-poll', 'offline-retry', 'image-error', 'no-script'];
             await Promise.all(cases.map(mode => check(browser, mode)));

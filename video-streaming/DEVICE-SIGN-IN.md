@@ -4,12 +4,14 @@ This optional extension is for a single SFTPGo process using local WebClient acc
 
 ## Use
 
-1. Sign in to the WebClient on your phone in the browser that opens camera links.
-2. On the new browser choose **Sign in with QR code** on the WebClient login page.
-3. Scan the QR using the phone camera. Compare the six digits on both screens and check the account and device. Only approve a request you initiated on a device in front of you. A device label is a hint provided by the browser. Never approve a code sent to you in a message.
-4. The new browser gets a separate WebClient session with the same account permissions. Complete any required second factor. Sign out on a shared device when finished.
+1. On the new browser choose **Sign in with QR code**.
+2. Scan the QR code with your phone. If the phone asks you to sign in, tap **Sign in** and finish in that same tab, including any second factor. The phone returns to the original request.
+3. Compare the six digits on both screens and check the account and device. Tap **Numbers match • Approve** only for a sign-in you started on a device in front of you. Never approve a code sent in a message.
+4. The other browser receives its own WebClient session. Complete its second factor if required. The phone stays signed in. Sign out separately on shared devices.
 
-A scan by itself grants no access. The reference expires after two minutes. If the phone opens a different browser, sign in there and rescan. Neither device needs to send the user's password to the other.
+Scanning or signing in on the phone never approves another device on its own. The original two-minute window includes time spent signing in. If it expires or the other screen replaces the request, scan the current code. If tab storage is blocked, sign in and scan again.
+
+The return link carries a random tag. Only the original tab stores the pending scan reference, with a two-minute validity check. A matching return consumes it before a fresh server review. No password, matching number, approval or session token is stored by this step.
 
 ## Refreshes and interruptions
 
@@ -56,6 +58,8 @@ go test -run '^Test(Device|LoginTabs)' $(go list -f '{{join .GoFiles " "}}') dev
 Run `node video-streaming/check-signin.cjs` from the repository root with Playwright, Chromium and WebKit installed. If using installed Chrome, set `CHROME_CHANNEL=chrome`. This test intercepts the browser requests locally. It tests stalled responses, a login check that finishes after sleep, a missing QR script, TV navigation, recovery after an offline retry or a broken image, switching tabs during password checks, returning to a canceled request, reconnecting with the same code, delayed approval and decline replies, replies crossing the countdown deadline on visible and hidden screens and two successive scans with late replies.
 
 Check a successful scan, declining a request, reuse of the same phone tab, expiration, cancellation and a second attempt to claim the same request. Confirm that another browser cannot claim the QR, an unsigned visitor cannot decide, and signing out on one browser leaves the other signed in. Verify ordinary login with the feature disabled. Keep a matching executable and template pair for rollback.
+
+Start with a signed-out phone tab. Scan once and sign in through the link. Include a failed password attempt, an extra login tab and second-factor verification where applicable. Confirm the phone returns to the same number without a rescan. The other device must still be waiting until you tap Approve. After approval, verify both sessions independently. Repeat with a replaced or expired code and confirm the old request cannot be approved.
 
 For regression testing, replace a code while the phone still displays its confirmation page, then try the old approval. Race two decisions and confirm only one succeeds. Sign out of the approving account before the first poll. Sign in normally in a second tab while a code is pending. Confirm the existing session survives. Interrupt a review, a decision response and the polling connection separately. Test an MFA account with a fresh second factor on the new browser.
 

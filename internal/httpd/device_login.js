@@ -1,18 +1,54 @@
 (function () {
     'use strict';
+    try {
+        var theme = localStorage.getItem('data-bs-theme-mode') || localStorage.getItem('data-bs-theme');
+        if (theme === 'dark' || ((!theme || theme === 'system') && matchMedia('(prefers-color-scheme: dark)').matches)) {
+            document.documentElement.setAttribute('data-bs-theme','dark');
+        }
+    } catch (_) {}
     var phone = /\/approve$/.test(location.pathname);
     var id = '', revision = 0, suspended = false;
     var $ = function (name) { return document.getElementById(name); };
     var deadline, timer, pollTimer, imageTimer, active = true, deciding = false, polling = false, csrf, code;
     var deferredFiles = false, deferredStart = false;
-    var instructions = 'Scan with a phone already signed in. Compare both numbers before approving.';
+    var instructions = 'Scan with your phone. Sign in if asked, then compare both numbers before approving.';
+    // Only the independent return tag travels through login and MFA. The QR
+    // reference stays in this tab and is never put into a redirect or a cookie.
+    var pendingKey = 'sftpgo.device.pending:' + location.pathname;
+    function saveScan() {
+        try {
+            var bytes = crypto.getRandomValues(new Uint8Array(16)), tag = '';
+            for (var i = 0; i < bytes.length; i++) tag += ('0' + bytes[i].toString(16)).slice(-2);
+            sessionStorage.setItem(pendingKey, JSON.stringify({tag:tag, id:id, until:Date.now() + 120000}));
+            return '../login?next=' + encodeURIComponent(location.pathname + '#resume=' + tag);
+        } catch (_) { return ''; }
+    }
+    function takeScan(fragment) {
+        var resuming = fragment.indexOf('resume=') === 0;
+        try {
+            if (!resuming) {
+                sessionStorage.removeItem(pendingKey);
+            } else {
+                var pending = JSON.parse(sessionStorage.getItem(pendingKey));
+                if (!pending) return '';
+                if (pending.until <= Date.now()) {
+                    sessionStorage.removeItem(pendingKey);
+                    return '';
+                }
+                if (fragment !== 'resume=' + pending.tag) return '';
+                sessionStorage.removeItem(pendingKey);
+                if (typeof pending.id === 'string') return pending.id;
+            }
+        } catch (_) {}
+        return resuming ? '' : fragment;
+    }
     // Scan links can open in the same tab. Drop the old controls immediately
     // and never let its delayed review or decision update the next request.
     function scan() {
         revision++;
         suspended = false;
         stop();
-        id = location.hash.slice(1);
+        id = takeScan(location.hash.slice(1));
         if (location.hash) history.replaceState(null, '', location.pathname);
         if (window.fetch) review();
         else finish('Browser update needed', 'Use a browser that supports device sign-in.');
@@ -302,8 +338,11 @@
         }).catch(failed);
     }
     function needLogin() {
-        finish('Sign in on this phone', 'Sign in here first. Then scan the code again using this browser.');
-        $('back').href = '../login';
+        var target = saveScan();
+        finish('Sign in on this phone', target ?
+            'Sign in here to review the same request. You’ll compare the numbers before approving.' :
+            'This browser can’t save the request. Sign in here, then scan again.');
+        $('back').href = target || '../login';
         $('back').textContent = 'Sign in';
     }
     function decide(decision) {

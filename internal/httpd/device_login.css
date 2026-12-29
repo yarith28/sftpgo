@@ -27,3 +27,29 @@ a{padding:12px 0}
 a:focus,button:focus{outline:4px solid #ef9d21;outline-offset:4px}
 @media(min-width:1100px){.showQR h1{font-size:43px}.showQR p,.showQR a{font-size:21px}.showQR #code{font-size:49px}.showQR .label,.showQR #clock,.showQR .mark{font-size:18px}}
 @media(max-width:700px){main{padding:16px}section,section.showQR{padding:24px;border-radius:18px}.showQR{flex-direction:column-reverse}.showQR .details{width:100%}#scan{width:78%;max-width:290px;margin:0 auto 18px}.showQR .mark{display:none}h1,.showQR h1{font-size:28px;margin:18px 0 12px}.showQR h1{margin-top:0}#code{font-size:34px}#match{margin:14px 0;padding:14px 16px}#actions{margin-top:14px}}
+
+/* Compact device review, with large codes and focus outlines on a TV. */
+body{font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;background:#eff1f5;color:#202124}
+section{max-width:410px;border:1px solid #0002;border-radius:16px;padding:26px;background:#fff;box-shadow:0 16px 44px #14264416,0 1px 4px #101d3510}
+section.showQR{border-radius:20px}
+.mark{font-weight:600;font-size:14px;color:#60636b}
+.mark svg{background:#e5f1ff;color:#006bd5;border-radius:9px;width:32px;height:32px}
+section:not(.showQR) h1{font-size:24px;letter-spacing:-.55px;margin:18px 0 10px}
+section:not(.showQR) p,#device,#scope{font-size:15px;line-height:1.4}
+p,#scope,#clock,.label{color:#5c6170}
+#device{color:inherit}
+#match{background:#f2f4f7;border-radius:10px;padding:14px 18px;margin:16px 0}
+#code{font-variant-numeric:tabular-nums;font-weight:650;letter-spacing:.1em}
+#scan{border-color:#dce0e5;background:#fff}
+a,button{font-size:15px;border-radius:9px;font-weight:550}
+button{background:#006dd9;padding:12px}
+.secondary{background:#eff1f4;color:#242629}
+a{color:#0068cc}
+a:focus,button:focus{outline-color:#61a7fc}
+@media(max-width:450px){main{padding:12px}section{padding:20px}#actions{margin-top:12px}}
+html[data-bs-theme=dark] body{background:#17181a;color:#f4f5f8}
+html[data-bs-theme=dark] section{background:#252629;border-color:#494a4d}
+html[data-bs-theme=dark] :is(p,.mark,#scope,#clock,.label){color:#c2c5ce}
+html[data-bs-theme=dark] #device{color:#f4f5f8}
+html[data-bs-theme=dark] :is(#match,.mark svg,.secondary){background:#34363b;color:#f2f3f6}
+html[data-bs-theme=dark] a{color:#82bcff}

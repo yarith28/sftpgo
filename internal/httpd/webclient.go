@@ -652,15 +652,12 @@ func (s *httpdServer) renderClientTwoFactorPage(w http.ResponseWriter, r *http.R
 	data := twoFactorPage{
 		commonBasePage: getCommonBasePage(r),
 		Title:          util.I18n2FATitle,
-		CurrentURL:     webClientTwoFactorPath,
+		CurrentURL:     s.clientLoginURL(r, webClientTwoFactorPath),
 		Error:          err,
 		CSRFToken:      createCSRFToken(w, r, s.csrfTokenAuth, "", webBaseClientPath),
-		RecoveryURL:    webClientTwoFactorRecoveryPath,
+		RecoveryURL:    s.clientLoginURL(r, webClientTwoFactorRecoveryPath),
 		Branding:       s.binding.webClientBranding(),
 		Languages:      s.binding.languages(),
-	}
-	if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
-		data.CurrentURL += "?next=" + url.QueryEscape(target)
 	}
 	renderClientTemplate(w, templateTwoFactor, data)
 }
@@ -669,7 +666,7 @@ func (s *httpdServer) renderClientTwoFactorRecoveryPage(w http.ResponseWriter, r
 	data := twoFactorPage{
 		commonBasePage: getCommonBasePage(r),
 		Title:          util.I18n2FATitle,
-		CurrentURL:     webClientTwoFactorRecoveryPath,
+		CurrentURL:     s.clientLoginURL(r, webClientTwoFactorRecoveryPath),
 		Error:          err,
 		CSRFToken:      createCSRFToken(w, r, s.csrfTokenAuth, "", webBaseClientPath),
 		Branding:       s.binding.webClientBranding(),

@@ -171,7 +171,7 @@ func (s *httpdServer) renderClientLoginPage(w http.ResponseWriter, r *http.Reque
 	data := loginPage{
 		commonBasePage: getCommonBasePage(r),
 		Title:          util.I18nLoginTitle,
-		CurrentURL:     webClientLoginPath,
+		CurrentURL:     s.clientLoginURL(r, webClientLoginPath),
 		Error:          err,
 		Branding:       s.binding.webClientBranding(),
 		Languages:      s.binding.languages(),
@@ -183,9 +183,6 @@ func (s *httpdServer) renderClientLoginPage(w http.ResponseWriter, r *http.Reque
 		data.CSRFToken = s.issueClientForm(w, r, "")
 	} else {
 		data.CSRFToken = createCSRFToken(w, r, s.csrfTokenAuth, rand.Text(), webBaseClientPath)
-	}
-	if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
-		data.CurrentURL += "?next=" + url.QueryEscape(target)
 	}
 	if s.binding.showAdminLoginURL() {
 		data.AltLoginURL = webAdminLoginPath
@@ -272,7 +269,7 @@ func (s *httpdServer) handleWebClientLoginPost(w http.ResponseWriter, r *http.Re
 	}
 	if err := s.verifyClientLogin(r); err != nil {
 		if err == errClientFormUsed {
-			http.Redirect(w, r, webClientLoginPath, http.StatusSeeOther)
+			http.Redirect(w, r, s.clientLoginURL(r, webClientLoginPath), http.StatusSeeOther)
 			return
 		}
 		updateLoginMetrics(&dataprovider.User{BaseUser: sdk.BaseUser{Username: username}},
@@ -312,7 +309,7 @@ func (s *httpdServer) handleWebClientLoginPost(w http.ResponseWriter, r *http.Re
 	}
 	if !s.claimClientForm(r) {
 		// A concurrent sign-in won. Never send a second session cookie.
-		http.Redirect(w, r, webClientLoginPath, http.StatusSeeOther)
+		http.Redirect(w, r, s.clientLoginURL(r, webClientLoginPath), http.StatusSeeOther)
 		return
 	}
 	s.loginUser(w, r, &user, connectionID, ipAddr, false, s.renderClientLoginPage)
@@ -828,16 +825,13 @@ func (s *httpdServer) loginUser(
 	}
 	s.retireClientForms(w, r)
 	if audience == tokenAudienceWebClientPartial {
-		redirectPath := webClientTwoFactorPath
-		if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
-			redirectPath += "?next=" + url.QueryEscape(target)
-		}
+		redirectPath := s.clientLoginURL(r, webClientTwoFactorPath)
 		http.Redirect(w, r, redirectPath, http.StatusFound)
 		return
 	}
 	updateLoginMetrics(user, dataprovider.LoginMethodPassword, ipAddr, err, r)
 	dataprovider.UpdateLastLogin(user)
-	if target, ok := safeRedirectTarget(r.URL.Query().Get("next"), webClientFilesPath); ok {
+	if target, ok := s.clientLoginTarget(r); ok {
 		http.Redirect(w, r, target, http.StatusFound)
 		return
 	}
