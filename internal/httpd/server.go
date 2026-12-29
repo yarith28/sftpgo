@@ -209,8 +209,16 @@ func (s *httpdServer) handleWebClientLogout(w http.ResponseWriter, r *http.Reque
 	http.Redirect(w, r, webClientLoginPath, http.StatusFound)
 }
 
+// Preserve the exact value the login form will send, including edge spaces.
+func clientNewPassword(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return ""
+	}
+	return value
+}
+
 func (s *httpdServer) handleWebClientChangePwdPost(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxRequestSize)
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodySize)
 	if err := r.ParseForm(); err != nil {
 		s.renderClientChangePasswordPage(w, r, util.NewI18nError(err, util.I18nErrorInvalidForm))
 		return
@@ -219,8 +227,8 @@ func (s *httpdServer) handleWebClientChangePwdPost(w http.ResponseWriter, r *htt
 		s.renderClientForbiddenPage(w, r, util.NewI18nError(err, util.I18nErrorInvalidCSRF))
 		return
 	}
-	err := doChangeUserPassword(r, strings.TrimSpace(r.Form.Get("current_password")),
-		strings.TrimSpace(r.Form.Get("new_password1")), strings.TrimSpace(r.Form.Get("new_password2")))
+	err := doChangeUserPassword(r, r.Form.Get("current_password"),
+		clientNewPassword(r.Form.Get("new_password1")), r.Form.Get("new_password2"))
 	if err != nil {
 		s.renderClientChangePasswordPage(w, r, util.NewI18nError(err, util.I18nErrorChangePwdGeneric))
 		return
@@ -328,8 +336,8 @@ func (s *httpdServer) handleWebClientPasswordResetPost(w http.ResponseWriter, r 
 		s.renderClientForbiddenPage(w, r, util.NewI18nError(err, util.I18nErrorInvalidCSRF))
 		return
 	}
-	newPassword := strings.TrimSpace(r.Form.Get("password"))
-	confirmPassword := strings.TrimSpace(r.Form.Get("confirm_password"))
+	newPassword := clientNewPassword(r.Form.Get("password"))
+	confirmPassword := r.Form.Get("confirm_password")
 	_, resetUser, err := handleResetPassword(r, strings.TrimSpace(r.Form.Get("code")),
 		newPassword, confirmPassword, false)
 	if err != nil {

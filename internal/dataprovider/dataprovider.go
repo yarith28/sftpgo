@@ -2231,7 +2231,7 @@ func UpdateUserPassword(username, plainPwd, executor, ipAddress, role string) er
 	userCopy := user.getACopy()
 	userCopy.Password = plainPwd
 	// the password is chosen by the account owner: it is always plain text
-	if err := hashUserPassword(&userCopy); err != nil {
+	if err := hashUserPassword(&userCopy, executor == ActionExecutorSelf); err != nil {
 		return err
 	}
 	user.LastPasswordChange = userCopy.LastPasswordChange
@@ -3577,16 +3577,21 @@ func ValidatePasswordLength(password string) error {
 // hashed is stored as is
 func createUserPasswordHash(user *User) error {
 	if user.Password != "" && (user.plainPassword || !user.IsPasswordHashed()) {
-		return hashUserPassword(user)
+		return hashUserPassword(user, false)
 	}
 	return nil
 }
 
 // hashUserPassword checks the plain text user password against the password
 // policies and replaces it with its hash, even if it looks like a hash
-func hashUserPassword(user *User) error {
-	if err := ValidatePasswordLength(user.Password); err != nil {
-		return err
+func hashUserPassword(user *User, selfService bool) error {
+	// Argon2id accepts the full password. Only the authenticated change and
+	// verified reset flows opt out of the legacy provisioning length check.
+	// Keep the existing user and group strength policies below.
+	if !selfService || config.PasswordHashing.Algo != HashingAlgoArgon2ID {
+		if err := ValidatePasswordLength(user.Password); err != nil {
+			return err
+		}
 	}
 	for _, g := range user.Groups {
 		if g.Type == sdk.GroupTypePrimary {
