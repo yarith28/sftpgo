@@ -80,6 +80,13 @@ async function check(browser, player, native) {
       else engine.handlers.failure(null, { fatal: true, type: "network" });
       v.currentTime = 0; // The decoder discarded its timeline after the error.
       if (retry.hidden) throw Error("No retry after stream failure");
+      // The decoder may still have playable data after a fatal network error.
+      const failureMessage = document.querySelector("#watch-note").textContent;
+      v.onplaying();
+      if (retry.hidden || document.querySelector("#watch-note").textContent !== failureMessage)
+        throw Error("Late play event cleared the failure");
+      if (!native && (engine.currentLevel !== undefined || engine.nextLevel !== 1))
+        throw Error("Changing quality requested an immediate buffer flush");
       retry.click();
       await settle();
       if (retry.hidden) throw Error("No retry after failed restart");

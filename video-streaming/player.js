@@ -157,12 +157,15 @@
     }
   }
   function failure(msg) {
-    if (!current) return;
+    if (!current || !retry.hidden) return;
     current.failedAt = video.currentTime;
     retry.hidden = false;
     write(msg);
   }
   function playing() {
+    // A fatal failure can leave seconds of playable buffered media. Keep
+    // the retry action and its explanation until a new attempt starts.
+    if (!retry.hidden) return;
     const v = video;
     const r = v.videoWidth ? v.videoWidth+' × '+v.videoHeight : measured;
     write((quality.value==='auto'?'Auto':'Selected')+(r?' · '+r:''));
@@ -185,7 +188,7 @@
     };
     if (paused) return;
     video.play().catch(err => {
-      if (seq === active && err.name === 'NotAllowedError') write('Tap play to begin');
+      if (seq === active && retry.hidden && err.name === 'NotAllowedError') write('Tap play to begin');
     });
   }
   function nativeStart(url, state, seq) {
@@ -223,7 +226,7 @@
       else file.tier = null;
       const source = () =>
         quality.value === 'auto' ? master : folder + quality.value + '/index.m3u8';
-      video.onplaying=()=>{if(seq===active){retry.hidden=true; playing();}};
+      video.onplaying=()=>{if(seq===active) playing();};
       video.onwaiting=()=>{if(seq === active && retry.hidden && !video.paused) write('Buffering…');};
       video.onresize=()=>{if(seq===active && retry.hidden && video.videoWidth && video.readyState>=2) playing();};
       write('Connecting…');
@@ -281,10 +284,13 @@
         file.tier = meta.tiers[quality.value];
         const useAuto=quality.value==='auto';
         h.capLevelToPlayerSize=useAuto;
-        if(useAuto){h.currentLevel=-1;return;}
+        // Request the next rendition without interrupting the current fragment.
+        fast=0;
+        ceiling=h.levels.length-1;
+        if(useAuto){h.nextLevel=-1;return;}
         const [w,hgt]=meta.tiers[Number(quality.value)];
         const idx=h.levels.findIndex(l=>l.width===w && l.height===hgt);
-        if(idx>=0){h.autoLevelCapping=-1;h.currentLevel=idx;}
+        if(idx>=0){h.autoLevelCapping=-1;h.nextLevel=idx;}
       };
       h.on(ev.ERROR,(_,data)=>{
         if(seq!==active||!data.fatal)return;
