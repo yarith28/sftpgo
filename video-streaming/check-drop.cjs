@@ -52,3 +52,37 @@ test("stops on cancellation or an unreadable subfolder", async () => {
   broken.createReader = () => ({ readEntries: (_, fail) => fail(new Error("unreadable")) });
   await assert.rejects(readUploadItems(drop(file("first"), broken)), /unreadable/);
 });
+test("cancels stalled folder and file callbacks without waiting for the browser", async () => {
+  for (const directory of [true, false]) {
+    let late;
+    const entry = directory ? {
+      name: "Slow", isDirectory: true, createReader: () => ({readEntries: ok => { late = ok; }})
+    } : { name: "Slow", isFile: true, file: ok => { late = ok; } };
+    const controller = new AbortController();
+    const pending = readUploadItems(drop(entry), { signal: controller.signal });
+    assert.equal(typeof late, "function");
+    controller.abort();
+    const deadline = new Promise(resolve => setImmediate(() => resolve("still waiting")));
+    await assert.rejects(Promise.race([pending, deadline]), { name: "AbortError" });
+    late(directory ? [] : { name: "Slow" });
+  }
+});
+test("preserves relative paths on direct transfer items and rejects changed names", async () => {
+  const items = ["First/data", "Second/data"].map(webkitRelativePath => ({
+    kind: "file", getAsFile: () => ({ name: "data", webkitRelativePath })
+  }));
+  const got = await readUploadItems({ items });
+  assert.deepEqual(got.files.map(f => f.path), ["First/data", "Second/data"]);
+  await assert.rejects(readUploadItems({ items: [{
+    kind: "file", webkitGetAsEntry: () => file("before"), getAsFile: () => ({ name: "after" })
+  }]}), /changed/);
+});
+test("rechecks the complete queue including native picker additions", () => {
+  const { validateUploadQueue } = require("./webclient-drop.js");
+  const pair = path => ({ file: { name: path.split("/").at(-1) }, path });
+  validateUploadQueue([pair("Reports/A"), pair("Reports/Sub/A")]);
+  for (const paths of [["Reports/Sub", "Reports/Sub/B"], ["A", "a"], ["a\\b"], ["../x"], ["A/a","a/b"]]) {
+    assert.throws(() => validateUploadQueue(paths.map(pair)));
+  }
+  assert.throws(() => validateUploadQueue([{file:{name:"origin"},path:"other"}]), /changed/);
+});
